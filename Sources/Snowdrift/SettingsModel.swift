@@ -1,0 +1,108 @@
+import AppKit
+import SnowCore
+import SwiftUI
+
+/// SwiftUI has a type of its own called `Settings`. Throughout the app the name means the app's settings.
+typealias Settings = SnowCore.Settings
+
+/// What the settings window shows and changes.
+///
+/// The window has no copy of the settings: every switch reads and writes the same `Settings` the
+/// menu uses, so the two can never disagree. This object's job is to tell the window when to look again.
+@MainActor
+final class SettingsModel: ObservableObject {
+    let settings: Settings
+    let actions: WinterMenuActions
+    private let status: () -> OverlayManager.Status
+    private let loginItem = LoginItem()
+    private var observers: [NSObjectProtocol] = []
+
+    @Published private(set) var screens: [ScreenGeometry] = []
+    @Published private(set) var loginState: LoginItem.State = .off
+    /// Why macOS refused the last change to "Open at Login", if it did.
+    @Published private(set) var loginFailure: String?
+
+    init(settings: Settings, status: @escaping () -> OverlayManager.Status, actions: WinterMenuActions) {
+        self.settings = settings
+        self.status = status
+        self.actions = actions
+
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: Settings.didChangeNotification, object: settings, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.objectWillChange.send() }
+        })
+        observers.append(center.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        })
+        refresh()
+    }
+
+    /// Looks again at the things that can change outside the app: the screens, and the login item.
+    func refresh() {
+        screens = NSScreen.screens.map(ScreenGeometry.init(screen:))
+        loginState = loginItem.state
+    }
+
+    /// The weather's state changed (started, paused, resumed).
+    func statusDidChange() {
+        objectWillChange.send()
+    }
+
+    var statusText: String { status().localizedDescription }
+    var isSnowing: Bool { actions.isSnowing() }
+    var snowmanCount: Int { actions.snowmanCount() }
+
+    var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
+    }
+
+    // MARK: - Bindings
+
+    /// A two-way link between a control and one setting.
+    func binding<Value>(_ keyPath: ReferenceWritableKeyPath<Settings, Value>) -> Binding<Value> {
+        Binding(
+            get: { [settings] in settings[keyPath: keyPath] },
+            set: { [settings] in settings[keyPath: keyPath] = $0 }
+        )
+    }
+
+    var wind: Binding<Double> {
+        Binding(
+            get: { [settings] in settings.wind },
+            // Snap to calm near the middle, so it is easy to find.
+            set: { [settings] in settings.wind = abs($0) < 0.06 ? 0 : $0 }
+        )
+    }
+
+    func isScreenEnabled(_ identifier: String) -> Binding<Bool> {
+        Binding(
+            get: { [settings] in settings.isScreenEnabled(identifier) },
+            set: { [settings] in settings.setScreen(identifier, enabled: $0) }
+        )
+    }
+
+    var opensAtLogin: Binding<Bool> {
+        Binding(
+            get: { self.loginState != .off },
+            set: { self.setOpensAtLogin($0) }
+        )
+    }
+
+    private func setOpensAtLogin(_ opensAtLogin: Bool) {
+        do {
+            try loginItem.set(opensAtLogin)
+            loginFailure = nil
+        } catch {
+            loginFailure = error.localizedDescription
+        }
+        loginState = loginItem.state
+    }
+
+    func openLoginItemsSettings() {
+        loginItem.openSystemSettings()
+    }
+}

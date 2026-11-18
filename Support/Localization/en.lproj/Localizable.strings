@@ -1,0 +1,86 @@
+/* Snowdrift: English. Every key here must also be in ar.lproj; a unit test checks. */
+
+/* Menu: the status line */
+"status.unavailable" = "No screen switched on";
+"status.off" = "Weather is off";
+"status.snow" = "Snowing";
+"status.snow.light" = "Snowing lightly";
+"status.rain" = "Raining";
+"status.rain.light" = "Raining lightly";
+"status.leaves" = "Leaves falling";
+"status.leaves.light" = "A few leaves falling";
+"status.sakura" = "Petals falling";
+"status.sakura.light" = "A few petals falling";
+"status.fireflies" = "Fireflies out";
+"status.fireflies.light" = "A few fireflies out";
+"status.reason.battery" = "%@: on battery";
+"status.reason.lowPower" = "%@: Low Power Mode";
+"status.paused.battery" = "Paused: on battery";
+"status.paused.asleep" = "Paused: screen locked or asleep";
+"status.paused.hidden" = "Paused: hidden by a full-screen app";
+
+/* Menu: main items */
+"menu.turnOff" = "Turn Weather Off";
+"menu.turnOn" = "Turn Weather On";
+"menu.intensity" = "Intensity";
+"menu.wind" = "Wind";
+"menu.rainbow" = "Rainbow After Rain";
+"menu.wallpaper" = "Change Wallpaper with the Weather";
+"menu.wallpaper.tip" = "Shows a painted wallpaper to match the weather. Your own wallpaper comes back when this is switched off.";
+"menu.pauseOnBattery" = "Pause on Battery";
+"menu.screens" = "Screens";
+"menu.winter" = "Winter Extras";
+"menu.settings" = "Settings…";
+"menu.quit" = "Quit Snowdrift";
+"menu.closeWindow" = "Close Window";
+
+/* Kinds of weather */
+"effect.snow" = "Snow";
+"effect.rain" = "Rain";
+"effect.leaves" = "Leaves";
+"effect.sakura" = "Sakura";
+"effect.fireflies" = "Fireflies";
+
+/* Winter extras */
+"winter.snowballs" = "Throw Snowballs on Click";
+"winter.autoPlough" = "Snowplough Clears the Dock";
+"winter.sendPlough" = "Send Snowplough Now";
+"winter.sleigh" = "Sleigh Fly-Bys";
+"winter.sendSleigh" = "Send Sleigh Now";
+"winter.addSnowman" = "Add Snowman";
+"winter.removeSnowmen" = "Remove All Snowmen";
+"snowman.remove" = "Remove Snowman";
+
+/* Settings window */
+"settings.title" = "Snowdrift Settings";
+"settings.section.weather" = "Weather";
+"settings.showWeather" = "Show weather";
+"settings.kind" = "Kind";
+"settings.less" = "Less";
+"settings.more" = "More";
+"settings.wind.left" = "Left";
+"settings.wind.right" = "Right";
+"settings.section.screens" = "Screens";
+"settings.screens.note" = "Choose which screens show the weather.";
+"settings.section.winter" = "Winter Extras";
+"settings.winter.note" = "These work while it is snowing.";
+"settings.section.rain" = "Rain";
+"settings.section.wallpaper" = "Wallpaper";
+"settings.wallpaper.note" = "Shows a painted wallpaper that matches the weather. Your own wallpaper comes back when this is switched off.";
+"settings.section.general" = "General";
+"settings.openAtLogin" = "Open at Login";
+"settings.hideFromCapture" = "Hide from screenshots and screen sharing";
+"settings.hideFromCapture.note" = "Where macOS allows it.";
+"settings.language" = "Language";
+"settings.privacy" = "Snowdrift works entirely on this Mac. It never connects to the internet.";
+"settings.version" = "Version %@";
+
+/* Open at Login */
+"login.note.approval" = "Allow Snowdrift in System Settings › General › Login Items.";
+"login.note.failed" = "macOS could not change this: %@";
+"login.openSettings" = "Open Login Items Settings…";
+
+/* Languages. English and Arabic are each written in their own language everywhere. */
+"language.system" = "System";
+"language.english" = "English";
+"language.arabic" = "العربية";

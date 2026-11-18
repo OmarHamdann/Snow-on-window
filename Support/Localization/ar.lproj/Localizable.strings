@@ -1,0 +1,86 @@
+/* Snowdrift: العربية. يجب أن يكون كل مفتاح هنا موجودًا أيضًا في en.lproj؛ يتحقق اختبار من ذلك. */
+
+/* القائمة: سطر الحالة */
+"status.unavailable" = "لا توجد شاشة مفعّلة";
+"status.off" = "الطقس متوقف";
+"status.snow" = "الثلج يتساقط";
+"status.snow.light" = "ثلج خفيف يتساقط";
+"status.rain" = "المطر يهطل";
+"status.rain.light" = "مطر خفيف يهطل";
+"status.leaves" = "الأوراق تتساقط";
+"status.leaves.light" = "بضع أوراق تتساقط";
+"status.sakura" = "البتلات تتساقط";
+"status.sakura.light" = "بضع بتلات تتساقط";
+"status.fireflies" = "اليراعات تتلألأ";
+"status.fireflies.light" = "بضع يراعات تتلألأ";
+"status.reason.battery" = "%@: على البطارية";
+"status.reason.lowPower" = "%@: نمط الطاقة المنخفضة";
+"status.paused.battery" = "متوقف مؤقتًا: على البطارية";
+"status.paused.asleep" = "متوقف مؤقتًا: الشاشة مقفلة أو في وضع السكون";
+"status.paused.hidden" = "متوقف مؤقتًا: يحجبه تطبيق بملء الشاشة";
+
+/* القائمة: العناصر الرئيسية */
+"menu.turnOff" = "إيقاف الطقس";
+"menu.turnOn" = "تشغيل الطقس";
+"menu.intensity" = "الشدة";
+"menu.wind" = "الرياح";
+"menu.rainbow" = "قوس قزح بعد المطر";
+"menu.wallpaper" = "تغيير خلفية الشاشة مع الطقس";
+"menu.wallpaper.tip" = "يعرض خلفية مرسومة تناسب الطقس. تعود خلفيتك الأصلية عند إيقاف هذا الخيار.";
+"menu.pauseOnBattery" = "إيقاف مؤقت عند استخدام البطارية";
+"menu.screens" = "الشاشات";
+"menu.winter" = "إضافات الشتاء";
+"menu.settings" = "الإعدادات…";
+"menu.quit" = "إنهاء Snowdrift";
+"menu.closeWindow" = "إغلاق النافذة";
+
+/* أنواع الطقس */
+"effect.snow" = "ثلج";
+"effect.rain" = "مطر";
+"effect.leaves" = "أوراق الخريف";
+"effect.sakura" = "أزهار الكرز";
+"effect.fireflies" = "يراعات";
+
+/* إضافات الشتاء */
+"winter.snowballs" = "رمي كرات الثلج عند النقر";
+"winter.autoPlough" = "كاسحة الثلوج تنظّف شريط الأيقونات";
+"winter.sendPlough" = "إرسال كاسحة الثلوج الآن";
+"winter.sleigh" = "مرور الزلاجة في السماء";
+"winter.sendSleigh" = "إرسال الزلاجة الآن";
+"winter.addSnowman" = "إضافة رجل ثلج";
+"winter.removeSnowmen" = "إزالة جميع رجال الثلج";
+"snowman.remove" = "إزالة رجل الثلج";
+
+/* نافذة الإعدادات */
+"settings.title" = "إعدادات Snowdrift";
+"settings.section.weather" = "الطقس";
+"settings.showWeather" = "إظهار الطقس";
+"settings.kind" = "النوع";
+"settings.less" = "أقل";
+"settings.more" = "أكثر";
+"settings.wind.left" = "يسار";
+"settings.wind.right" = "يمين";
+"settings.section.screens" = "الشاشات";
+"settings.screens.note" = "اختر الشاشات التي يظهر عليها الطقس.";
+"settings.section.winter" = "إضافات الشتاء";
+"settings.winter.note" = "تعمل هذه أثناء تساقط الثلج.";
+"settings.section.rain" = "المطر";
+"settings.section.wallpaper" = "خلفية الشاشة";
+"settings.wallpaper.note" = "يعرض خلفية مرسومة تناسب الطقس. تعود خلفيتك الأصلية عند إيقاف هذا الخيار.";
+"settings.section.general" = "عام";
+"settings.openAtLogin" = "فتح عند الدخول";
+"settings.hideFromCapture" = "الإخفاء من لقطات الشاشة ومشاركة الشاشة";
+"settings.hideFromCapture.note" = "حيثما يسمح macOS بذلك.";
+"settings.language" = "اللغة";
+"settings.privacy" = "يعمل Snowdrift بالكامل على هذا الـ Mac، ولا يتصل بالإنترنت أبدًا.";
+"settings.version" = "الإصدار %@";
+
+/* فتح عند الدخول */
+"login.note.approval" = "اسمح لـ Snowdrift من إعدادات النظام ‹ عام ‹ عناصر تسجيل الدخول.";
+"login.note.failed" = "تعذّر على macOS تغيير هذا الإعداد: %@";
+"login.openSettings" = "فتح إعدادات عناصر تسجيل الدخول…";
+
+/* اللغات. تُكتب الإنجليزية والعربية كلٌّ بلغتها في كل مكان. */
+"language.system" = "لغة النظام";
+"language.english" = "English";
+"language.arabic" = "العربية";

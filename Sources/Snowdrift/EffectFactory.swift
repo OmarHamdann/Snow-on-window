@@ -1,0 +1,16 @@
+import CoreGraphics
+import SnowCore
+
+/// Makes the engine for a kind of weather.
+@MainActor
+enum EffectFactory {
+    static func make(_ kind: EffectKind, size: CGSize) -> EffectEngine {
+        switch kind {
+        case .snow: return SnowEffect(size: size)
+        case .rain: return RainEffect(size: size)
+        case .leaves: return DriftEffect(size: size, style: .leaves, look: .leaves())
+        case .sakura: return DriftEffect(size: size, style: .sakura, look: .sakura())
+        case .fireflies: return FireflyEffect(size: size)
+        }
+    }
+}
