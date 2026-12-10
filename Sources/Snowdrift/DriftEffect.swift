@@ -42,6 +42,8 @@ final class DriftEffect: EffectEngine {
     private var generations: [UInt32]
     private var shown: [Shown]
     private var restPositions: [CGPoint]
+    /// Where the top edge of each window being moved right now really is, frame by frame.
+    private var followed: [Surface.Owner: CGPoint] = [:]
     private var frameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
 
     private static let pathSampling: CGFloat = 0.25
@@ -78,13 +80,46 @@ final class DriftEffect: EffectEngine {
     }
 
     var wind: Double = 0.1 {
-        didSet {
-            simulation.setWind(CGFloat(wind) * look.fullWind)
-            sync()
-        }
+        didSet { applyWind() }
+    }
+
+    /// Hands the simulation the steady wind and, if the wind is gusty, how hard its squalls blow.
+    private func applyWind() {
+        let squall = options.gusts ? look.fullWind * CGFloat(0.55 + 0.6 * abs(wind)) : 0
+        simulation.setWind(CGFloat(wind) * look.fullWind, squall: squall)
+        sync()
     }
 
     let updatesPerSecond = 20
+
+    var options = EffectOptions() {
+        didSet { if options.gusts != oldValue.gusts { applyWind() } }
+    }
+    private var pointer: CGPoint?
+    private var watch = PointerWatch()
+    /// Slower than this, in points per second, and the pointer is not sweeping anything.
+    private static let sweepingSpeed: CGFloat = 70
+
+    func pointerMoved(to point: CGPoint?) {
+        pointer = point
+    }
+
+    /// Flicks away whatever the pointer brushed past since the last look.
+    private func sweep() {
+        let before = watch.position
+        watch.update(position: options.reactsToPointer ? pointer : nil, at: simulation.time)
+        guard let now = watch.position, let before, watch.speed > Self.sweepingSpeed else { return }
+        // The pointer can travel a long way between looks, so sweep along the line it took.
+        let distance = hypot(now.x - before.x, now.y - before.y)
+        let stops = min(6, max(1, Int((distance / 28).rounded(.up))))
+        for stop in 1...stops {
+            let along = CGFloat(stop) / CGFloat(stops)
+            simulation.sweep(
+                at: CGPoint(x: before.x + (now.x - before.x) * along, y: before.y + (now.y - before.y) * along),
+                velocity: watch.velocity
+            )
+        }
+    }
 
     var framesPerSecond = 60 {
         didSet {
@@ -101,22 +136,57 @@ final class DriftEffect: EffectEngine {
     }
 
     func surfacesDidChange(_ surfaces: [Surface], velocities: [Surface.Owner: CGVector]) {
+        // Where the windows are is true of this moment, not of the last wake-up, and how hard a
+        // window was jerked is worked out from when its readings came.
+        catchUp()
         simulation.setSurfaces(surfaces, velocities: velocities)
         sync()
     }
 
-    func advance() {
-        var behind = clock.lag(behind: simulation.time)
-        if behind > 1 || behind < -0.1 {
-            clock.realign(to: simulation.time)
-            restartPaths()
-            return
+    func follow(_ owner: Surface.Owner, to origin: CGPoint?) {
+        guard followed[owner] != origin else { return }
+        followed[owner] = origin
+        // Only what lies on that window has anywhere new to be. The sprites animate nothing by
+        // themselves, so these are plain changes.
+        for slot in simulation.items.indices where shown[slot] == .resting {
+            let item = simulation.items[slot]
+            guard item.isAlive, case .resting(owner, _) = item.state else { continue }
+            let position = drawnPosition(of: item)
+            guard restPositions[slot] != position else { continue }
+            sprites[slot]?.position = position
+            restPositions[slot] = position
         }
+    }
+
+    /// Where a settled item is drawn: where it lies, carried on to where its window is in this
+    /// frame if the window is being moved.
+    private func drawnPosition(of item: DriftItem) -> CGPoint {
+        guard !followed.isEmpty, case .resting(let owner, _) = item.state, let origin = followed[owner],
+              let surface = simulation.surfaces.first(where: { $0.owner == owner }) else { return item.position }
+        return CGPoint(x: item.position.x + origin.x - surface.originX, y: item.position.y + origin.y - surface.y)
+    }
+
+    /// Steps the simulation up to the present.
+    /// - Returns: False if it is too far out of step with the clock for that, and has been left as it is.
+    @discardableResult
+    private func catchUp() -> Bool {
+        var behind = clock.lag(behind: simulation.time)
+        guard behind <= 1, behind >= -0.1 else { return false }
         while behind > 0.0005 {
             let step = min(behind, 0.05)
             simulation.step(deltaTime: CGFloat(step))
             behind -= step
         }
+        return true
+    }
+
+    func advance() {
+        guard catchUp() else {
+            clock.realign(to: simulation.time)
+            restartPaths()
+            return
+        }
+        sweep()
         sync()
     }
 
@@ -155,10 +225,41 @@ final class DriftEffect: EffectEngine {
         return worst
     }
 
+    func debugLayDown(depth: CGFloat) {
+        simulation.layDown(count: Int(depth))
+        sync()
+    }
+
+    /// One line on what lies on a window top: where the edge is drawn (going by one thing lying
+    /// on it) and where it is known to be, how many lie on it, and how many of those show.
+    func debugWatch(_ owner: Surface.Owner) -> String? {
+        guard let surface = simulation.surfaces.first(where: { $0.owner == owner }) else { return nil }
+        var lying = 0
+        var showing = 0
+        var drawn: CGPoint?
+        for slot in simulation.items.indices {
+            let item = simulation.items[slot]
+            guard item.isAlive, case .resting(owner, _) = item.state else { continue }
+            lying += 1
+            if !item.isCovered { showing += 1 }
+            if drawn == nil, shown[slot] == .resting, let sprite = sprites[slot] {
+                drawn = CGPoint(
+                    x: surface.originX + sprite.position.x - item.position.x,
+                    y: surface.y + sprite.position.y - item.position.y
+                )
+            }
+        }
+        let origin = drawn ?? followed[owner] ?? CGPoint(x: surface.originX, y: surface.y)
+        return String(
+            format: "x=%.1f y=%.1f edgeX=%.1f edgeY=%.1f area=%d visible=%d clumps=%d slipping=0",
+            origin.x, origin.y, surface.originX, surface.y, lying, showing, simulation.fallingCount
+        )
+    }
+
     func debugDraw(in context: CGContext) {
         guard !look.images.isEmpty else { return }
         for slot in sprites.indices where shown[slot] != .nothing {
-            guard let sprite = sprites[slot] else { continue }
+            guard let sprite = sprites[slot], !sprite.isHidden else { continue }
             let image = look.images[simulation.items[slot].variant % look.images.count]
             let presented = sprite.presentation() ?? sprite
             let side = presented.bounds.width
@@ -199,7 +300,7 @@ final class DriftEffect: EffectEngine {
             case .resting:
                 if shown[slot] != .resting {
                     toSettle.append(slot)
-                } else if restPositions[slot] != item.position {
+                } else if restPositions[slot] != drawnPosition(of: item) || sprites[slot]?.isHidden != item.isCovered {
                     toMove.append(slot)
                 }
             }
@@ -216,8 +317,11 @@ final class DriftEffect: EffectEngine {
             for slot in toStart { startFalling(slot) }
             for slot in toSettle { settle(slot) }
             for slot in toMove {
-                let position = simulation.items[slot].position
+                let item = simulation.items[slot]
+                let position = drawnPosition(of: item)
                 sprites[slot]?.position = position
+                // Out of sight while another window covers the spot it lies on.
+                sprites[slot]?.isHidden = item.isCovered
                 restPositions[slot] = position
             }
         }
@@ -304,15 +408,16 @@ final class DriftEffect: EffectEngine {
         let item = simulation.items[slot]
         let sprite = sprite(for: slot)
         sprite.removeAllAnimations()
-        sprite.isHidden = false
+        let position = drawnPosition(of: item)
+        sprite.isHidden = item.isCovered
         sprite.opacity = 1
-        sprite.position = item.position
+        sprite.position = position
         // Lying down: seen nearly edge-on from the side, so squashed, and tilted a little.
         sprite.setAffineTransform(
             CGAffineTransform(rotationAngle: .pi / 2 + item.restAngle).scaledBy(x: 0.42, y: 1)
         )
         shown[slot] = .resting
-        restPositions[slot] = item.position
+        restPositions[slot] = position
     }
 
     /// A settled item that has had its time fades away rather than vanishing.

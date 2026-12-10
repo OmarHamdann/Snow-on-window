@@ -9,8 +9,13 @@ final class SettingsWindowController: NSObject {
     private var window: NSWindow?
     private var observer: NSObjectProtocol?
 
-    init(settings: Settings, status: @escaping () -> OverlayManager.Status, winter: WinterMenuActions) {
-        model = SettingsModel(settings: settings, status: status, actions: winter)
+    init(
+        settings: Settings,
+        status: @escaping () -> OverlayManager.Status,
+        winter: WinterMenuActions,
+        shortcutProblems: @escaping () -> [ShortcutAction]
+    ) {
+        model = SettingsModel(settings: settings, status: status, actions: winter, shortcutProblems: shortcutProblems)
         super.init()
         observer = NotificationCenter.default.addObserver(
             forName: Localizer.didChangeNotification, object: nil, queue: .main
@@ -55,7 +60,7 @@ final class SettingsWindowController: NSObject {
         window.contentView = NSHostingView(rootView: SettingsView(model: model))
         // Fixed width; the height can be dragged, and the list scrolls when it does not all fit.
         window.contentMinSize = NSSize(width: SettingsView.width, height: 320)
-        window.contentMaxSize = NSSize(width: SettingsView.width, height: 1400)
+        window.contentMaxSize = NSSize(width: SettingsView.width, height: 1900)
         window.setContentSize(NSSize(width: SettingsView.width, height: height))
         self.window = window
         return window
@@ -68,7 +73,7 @@ final class SettingsWindowController: NSObject {
         model.refresh()
         let wasVisible = window.isVisible
         let oldSize = window.contentLayoutRect.size
-        if !wasVisible { window.setContentSize(NSSize(width: SettingsView.width, height: 1340)) }
+        if !wasVisible { window.setContentSize(NSSize(width: SettingsView.width, height: 2700)) }
         defer { if !wasVisible { window.setContentSize(oldSize) } }
 
         guard let view = window.contentView else { return nil }

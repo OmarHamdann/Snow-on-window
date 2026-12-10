@@ -14,6 +14,7 @@ final class SettingsModel: ObservableObject {
     let settings: Settings
     let actions: WinterMenuActions
     private let status: () -> OverlayManager.Status
+    private let shortcutProblems: () -> [ShortcutAction]
     private let loginItem = LoginItem()
     private var observers: [NSObjectProtocol] = []
 
@@ -22,10 +23,16 @@ final class SettingsModel: ObservableObject {
     /// Why macOS refused the last change to "Open at Login", if it did.
     @Published private(set) var loginFailure: String?
 
-    init(settings: Settings, status: @escaping () -> OverlayManager.Status, actions: WinterMenuActions) {
+    init(
+        settings: Settings,
+        status: @escaping () -> OverlayManager.Status,
+        actions: WinterMenuActions,
+        shortcutProblems: @escaping () -> [ShortcutAction]
+    ) {
         self.settings = settings
         self.status = status
         self.actions = actions
+        self.shortcutProblems = shortcutProblems
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(
@@ -55,6 +62,9 @@ final class SettingsModel: ObservableObject {
     var statusText: String { status().localizedDescription }
     var isSnowing: Bool { actions.isSnowing() }
     var snowmanCount: Int { actions.snowmanCount() }
+    var penguinCount: Int { actions.penguinCount() }
+    /// The keyboard shortcuts macOS would not hand over, if any.
+    var refusedShortcuts: [ShortcutAction] { shortcutProblems() }
 
     var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
@@ -67,6 +77,16 @@ final class SettingsModel: ObservableObject {
         Binding(
             get: { [settings] in settings[keyPath: keyPath] },
             set: { [settings] in settings[keyPath: keyPath] = $0 }
+        )
+    }
+
+    /// The ready-made scene the settings amount to, if they are one. Choosing one sets them all.
+    var scene: Binding<WeatherScene?> {
+        Binding(
+            get: { [settings] in WeatherScene.current(in: settings) },
+            set: { [actions] in
+                if let scene = $0 { actions.chooseScene(scene) }
+            }
         )
     }
 

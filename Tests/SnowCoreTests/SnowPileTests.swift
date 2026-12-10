@@ -205,4 +205,137 @@ struct SnowPileTests {
         var pile = SnowPile(width: 400, configuration: open)
         #expect(pile.shed(fraction: 1, clumpArea: 14).isEmpty)
     }
+
+    // MARK: Ends where the snow carries on out of sight
+
+    @Test func anEndWhereTheSnowCarriesOnOutOfSightIsAWall() {
+        var pile = SnowPile(width: 400, configuration: open)
+        // Piled at the end of the stretch that shows. The edge itself runs on to column 100,
+        // behind another window.
+        for _ in 0..<10 { _ = pile.deposit(area: 30, atLocalX: 158, within: 0..<40) }
+
+        var spills = 0
+        for _ in 0..<300 { spills += pile.relax(exposed: [0..<40], open: 0..<100).spills.count }
+
+        #expect(spills == 0)
+        #expect(pile.heights[39] > open.edgeHeight)
+    }
+
+    @Test func theRealEndOfTheEdgeStaysOpen() {
+        var pile = SnowPile(width: 400, configuration: open)
+        for _ in 0..<10 { _ = pile.deposit(area: 30, atLocalX: 2, within: 0..<40) }
+
+        var directions = Set<CGFloat>()
+        for _ in 0..<300 {
+            for spill in pile.relax(exposed: [0..<40], open: 0..<100).spills { directions.insert(spill.direction) }
+        }
+
+        #expect(directions == [-1])
+        #expect(pile.heights[0] <= open.edgeHeight + 0.05)
+    }
+
+    // MARK: Sliding along the edge
+
+    /// Snow lying evenly between two points along a 400 point edge.
+    private func pileWithSnow(from start: CGFloat = 20, to end: CGFloat = 380) -> SnowPile {
+        var pile = SnowPile(width: 400, configuration: flat)
+        for x in stride(from: start, to: end, by: 7) { _ = pile.deposit(area: 22, atLocalX: x) }
+        return pile
+    }
+
+    @Test func slidingMovesEveryColumnAlong() {
+        var pile = pileWithSnow(from: 100, to: 300)
+        let before = pile.heights
+
+        let fallen = pile.shift(by: 5, clumpArea: 14)
+
+        #expect(fallen.isEmpty)
+        for index in 5..<pile.columnCount { #expect(pile.heights[index] == before[index - 5]) }
+        #expect(pile.heights[0..<5].allSatisfy { $0 == 0 })
+
+        // And back again leaves it exactly as it was.
+        _ = pile.shift(by: -5, clumpArea: 14)
+        #expect(pile.heights == before)
+    }
+
+    @Test func snowSlidPastTheEndComesOffAndIsAccountedFor() {
+        var pile = pileWithSnow()
+        let before = pile.totalArea
+        let leaving = pile.area(in: [0..<10])
+        #expect(leaving > 0)
+
+        let fallen = pile.shift(by: -10, clumpArea: 14)
+
+        let fallenArea = fallen.reduce(0) { $0 + $1.area }
+        #expect(isClose(fallenArea, leaving, tolerance: 0.01))
+        #expect(isClose(pile.totalArea + fallenArea, before, tolerance: 0.01))
+        // It is beyond the end it went over.
+        #expect(fallen.allSatisfy { $0.localX < 0 })
+    }
+
+    @Test func snowSlidOffTheLedgeComesOffEvenWhereThePileGoesOn() {
+        var pile = pileWithSnow()
+
+        // Snow can lie on columns 3 to 96 only: the corners of the window are rounded.
+        let fallen = pile.shift(by: 6, keeping: 3..<97, clumpArea: 14)
+
+        #expect(pile.area(in: [97..<100]) == 0)
+        #expect(!fallen.isEmpty)
+        #expect(fallen.allSatisfy { $0.localX > 97 * 4 })
+    }
+
+    @Test func slidingByNothingChangesNothing() {
+        var pile = pileWithSnow()
+        let before = pile.heights
+        #expect(pile.shift(by: 0, clumpArea: 14).isEmpty)
+        #expect(pile.heights == before)
+    }
+
+    // MARK: An edge that changes length
+
+    @Test func aLongerEdgeKeepsItsSnowWhereItWas() {
+        let pile = pileWithSnow()
+
+        let result = pile.refitted(toWidth: 520, movedBy: 0, seed: 0, clumpArea: 14)
+
+        #expect(result.fallen.isEmpty)
+        #expect(result.pile.columnCount == 130)
+        #expect(Array(result.pile.heights[0..<100]) == pile.heights)
+        #expect(result.pile.area(in: [100..<130]) == 0)
+    }
+
+    @Test func aShorterEdgeDropsOnlyTheSnowWithNoEdgeLeftUnderIt() {
+        let pile = pileWithSnow()
+
+        let result = pile.refitted(toWidth: 240, movedBy: 0, seed: 0, clumpArea: 14)
+
+        #expect(result.pile.columnCount == 60)
+        #expect(result.pile.heights == Array(pile.heights[0..<60]))
+        let fallenArea = result.fallen.reduce(0) { $0 + $1.area }
+        #expect(isClose(fallenArea, pile.area(in: [60..<100]), tolerance: 0.01))
+        #expect(result.fallen.allSatisfy { $0.localX > 240 })
+    }
+
+    @Test func whenTheLeftEndMovesTheSnowStaysWhereItIsOnTheScreen() {
+        let pile = pileWithSnow()
+
+        // The left end moved 60 points to the right: the edge is 60 shorter, and every column of
+        // snow is 15 columns nearer its start.
+        let result = pile.refitted(toWidth: 340, movedBy: -15, seed: 0, clumpArea: 14)
+
+        #expect(result.pile.columnCount == 85)
+        for index in 0..<85 { #expect(result.pile.heights[index] == pile.heights[index + 15]) }
+        let fallenArea = result.fallen.reduce(0) { $0 + $1.area }
+        #expect(isClose(fallenArea, pile.area(in: [0..<15]), tolerance: 0.01))
+        #expect(result.fallen.allSatisfy { $0.localX < 0 })
+    }
+
+    @Test func aRefittedEdgeKeepsSnowOnlyOnItsLedge() {
+        let pile = pileWithSnow()
+
+        let result = pile.refitted(toWidth: 400, movedBy: 0, keeping: 100...300, seed: 0, clumpArea: 14)
+
+        #expect(result.pile.area(in: [0..<25, 75..<100]) == 0)
+        #expect(isClose(result.pile.area(in: [25..<75]), pile.area(in: [25..<75])))
+    }
 }

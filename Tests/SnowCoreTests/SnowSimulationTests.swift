@@ -151,40 +151,262 @@ struct SnowSimulationTests {
         #expect(simulation.liveCount == 0)
     }
 
-    @Test func nudgingAWindowShakesOffSomeSnowAndCarriesTheRest() throws {
-        var simulation = simulationWithSnowOnLedge()
-        let before = try #require(simulation.piles[ledgeOwner]).pile.totalArea
+    // MARK: Snow on a window that moves
 
-        var moved = ledge
-        moved.originX += 6
-        moved.exposed = [216...596]
-        simulation.setSurfaces([moved, ground], velocities: [ledgeOwner: CGVector(dx: 60, dy: 0)])
+    /// The ledge with its resting stretch marked, as the app passes it: the edge less its corners.
+    private var cornered: Surface {
+        Surface(owner: ledgeOwner, y: 300, originX: 200, width: 400, exposed: [210...590], ledge: 210...590)
+    }
+
+    /// Snow lying a hand deep along the ledge, under a clear sky, with nothing in the air.
+    private func simulationWithSnowLaidOnLedge(
+        configure: (inout SnowSimulation.Configuration) -> Void = { _ in }
+    ) -> SnowSimulation {
+        var simulation = makeSimulation {
+            $0.flakeDensity = 0
+            configure(&$0)
+        }
+        simulation.setSurfaces([cornered, ground])
+        simulation.layDown(depth: 12)
+        // The ends slump to their natural shape and what spills from them reaches the ground.
+        run(&simulation, seconds: 6)
+        precondition(simulation.liveCount == 0)
+        return simulation
+    }
+
+    private func snow(on owner: Surface.Owner, in simulation: SnowSimulation) -> CGFloat {
+        simulation.piles[owner]?.pile.totalArea ?? 0
+    }
+
+    /// Carries the ledge along at a steady `velocity`, read once a step, and leaves it where it gets to.
+    private func carry(
+        _ surface: Surface, at velocity: CGVector, steps: Int, in simulation: inout SnowSimulation
+    ) -> Surface {
+        var surface = surface
+        for _ in 0..<steps {
+            surface = WindowDrag.moved(surface, by: CGVector(dx: velocity.dx / 30, dy: velocity.dy / 30))
+            simulation.setSurfaces([surface, ground], velocities: [ledgeOwner: velocity])
+            simulation.step(deltaTime: 1.0 / 30.0)
+        }
+        return surface
+    }
+
+    /// Steps on with the windows left alone. `watch` sees the simulation after every step.
+    private func wait(_ seconds: Double, in simulation: inout SnowSimulation, watch: (SnowSimulation) -> Void) {
+        for _ in 0..<Int(seconds * 30) {
+            simulation.step(deltaTime: 1.0 / 30.0)
+            watch(simulation)
+        }
+    }
+
+    @Test func aWindowDraggedAtAnEverydayPaceKeepsAllItsSnow() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = try #require(simulation.piles[ledgeOwner]).pile
+
+        var airborne = 0
+        let drag = WindowDrag.move(by: CGVector(dx: 180, dy: -120), in: 0.7)
+        let moved = drag.run(on: &simulation, ledge: cornered, others: [ground]) { simulation, _ in
+            airborne = max(airborne, simulation.liveCount)
+        }
 
         let state = try #require(simulation.piles[ledgeOwner])
-        #expect(state.pile.totalArea < before * 0.75)
-        #expect(state.pile.totalArea > before * 0.4)
-        #expect(state.surface.originX == 206)
+        // Not a flake of it fell, and it lies on the window exactly as it did.
+        #expect(airborne == 0)
+        #expect(state.pile.heights == before.heights)
+        #expect(state.surface == moved)
+        #expect(moved.originX == 380 && moved.y == 180)
+    }
+
+    @Test func howFarAWindowGoesMakesNoDifferenceOnlyHowHardItIsJerked() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        // Right across the scene and back, three times over, never hurrying.
+        for _ in 0..<3 {
+            let there = WindowDrag.move(by: CGVector(dx: 190, dy: 0), in: 0.9)
+            let far = there.run(on: &simulation, ledge: cornered, others: [ground])
+            var back = WindowDrag.move(by: CGVector(dx: -190, dy: 0), in: 0.9)
+            back.settling = 0.5
+            _ = back.run(on: &simulation, ledge: far, others: [ground])
+        }
+
+        #expect(snow(on: ledgeOwner, in: simulation) == before)
+    }
+
+    @Test func aWindowJerkedSidewaysLeavesItsSnowBehindToSlideOffTheTrailingEnd() throws {
+        // With nothing shaken loose, whatever comes off has slid off an end.
+        var simulation = simulationWithSnowLaidOnLedge { $0.maxLooseRate = 0 }
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        // The window is thrown to the right at 2400 points per second, and keeps going.
+        var surface = cornered
+        var fresh: [SnowParticle] = []
+        for _ in 0..<5 {
+            surface = WindowDrag.moved(surface, by: CGVector(dx: 80, dy: 0))
+            simulation.setSurfaces([surface, ground], velocities: [ledgeOwner: CGVector(dx: 2400, dy: 0)])
+            let known = clumpSlots(in: simulation)
+            simulation.step(deltaTime: 1.0 / 30.0)
+            for slot in clumpSlots(in: simulation).subtracting(known) {
+                let clump = simulation.particles[slot]
+                fresh.append(clump)
+                // Off the left end, the end the window is moving away from.
+                #expect(clump.origin.x < surface.exposed[0].lowerBound + 4)
+                // Dropping off the end, or still going the way the window went but nothing like
+                // as fast: it was left behind.
+                #expect(clump.velocity.dx > -60 && clump.velocity.dx < 1500)
+            }
+        }
+
+        #expect(!fresh.isEmpty)
+        let state = try #require(simulation.piles[ledgeOwner])
+        #expect(state.isInMotion)
+        #expect(state.pile.totalArea < before * 0.97)
+        #expect(state.pile.totalArea > before * 0.3)
+        // The far end of the ledge has been bared: the snow is that much further back along it.
+        #expect(state.pile.area(in: [130..<147]) == 0)
+    }
+
+    @Test func aWindowStoppedDeadSlidesItsSnowOffTheFront() throws {
+        var simulation = simulationWithSnowLaidOnLedge {
+            $0.maxLooseRate = 0
+            $0.grip = RestingLoad.Grip(holding: 6000, sliding: 4500, clinging: 6000)
+        }
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        // Brought up to speed gently, moving left, so that nothing slips on the way.
+        var surface = cornered
+        for speed in stride(from: CGFloat(100), through: 900, by: 100) {
+            surface = carry(surface, at: CGVector(dx: -speed, dy: 0), steps: 1, in: &simulation)
+        }
+        surface = carry(surface, at: CGVector(dx: -900, dy: 0), steps: 1, in: &simulation)
+        #expect(snow(on: ledgeOwner, in: simulation) == before)
+        #expect(simulation.liveCount == 0)
+
+        // And then it simply stops.
+        var fresh: [Int: SnowParticle] = [:]
+        wait(1, in: &simulation) { simulation in
+            for slot in simulation.particles.indices where simulation.particles[slot].isAlive {
+                fresh[slot] = simulation.particles[slot]
+            }
+        }
+
+        // The snow carried on the way the window had been going, and went off that end of it.
+        let after = snow(on: ledgeOwner, in: simulation)
+        #expect(after < before * 0.97)
+        #expect(after > before * 0.5)
+        #expect(!fresh.isEmpty)
+        #expect(fresh.values.allSatisfy { $0.origin.x < surface.exposed[0].lowerBound + 4 })
+        #expect(fresh.values.allSatisfy { $0.velocity.dx < 30 })
+    }
+
+    @Test func aWindowThatHasComeToRestIsNoLongerCarried() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        var drag = WindowDrag.move(by: CGVector(dx: 150, dy: 0), in: 0.5)
+        drag.settling = 0
+        let moved = drag.run(on: &simulation, ledge: cornered, others: [ground])
+        #expect(try #require(simulation.piles[ledgeOwner]).isInMotion)
+
+        run(&simulation, seconds: 1)
+
+        let state = try #require(simulation.piles[ledgeOwner])
+        #expect(!state.isInMotion)
+        #expect(state.load.isAtRest)
+        #expect(state.surface == moved)
+    }
+
+    @Test func snowLeftHangingByAWindowYankedDownComesBackDownOnIt() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        var least = before
+        var most = 0
+        var highest: CGFloat = 0
+        let drag = WindowDrag.move(by: CGVector(dx: 0, dy: -220), in: 0.16)
+        let lowered = drag.run(on: &simulation, ledge: cornered, others: [ground]) { simulation, _ in
+            least = min(least, simulation.piles[.window(1)]?.pile.totalArea ?? 0)
+            let hanging = simulation.particles.filter { $0.isAlive && $0.kind == .clump }
+            most = max(most, hanging.count)
+            highest = max(highest, hanging.map(\.position.y).max() ?? 0)
+        }
+
+        // A good part of the pile was left in the air, well above where the window ended up.
+        #expect(least < before * 0.8)
+        #expect(most > 20)
+        #expect(highest > lowered.y + 60)
+        // And nearly all of it came down on the window again.
+        #expect(snow(on: ledgeOwner, in: simulation) > before * 0.95)
+        #expect(simulation.liveCount == 0)
+    }
+
+    @Test func aWindowStoppedOnItsWayUpTossesItsSnowWhichLandsBack() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        // Going up at 1800 points per second until the very last reading, then not at all.
+        let raised = carry(cornered, at: CGVector(dx: 0, dy: 1800), steps: 4, in: &simulation)
+        #expect(snow(on: ledgeOwner, in: simulation) == before)
+
+        var least = before
+        var highest: CGFloat = 0
+        wait(3, in: &simulation) { simulation in
+            least = min(least, simulation.piles[.window(1)]?.pile.totalArea ?? 0)
+            for clump in simulation.particles where clump.isAlive && clump.kind == .clump {
+                highest = max(highest, clump.position.y)
+            }
+        }
+
+        #expect(least < before * 0.9)
+        // A hop above the window, not a fountain.
+        #expect(highest > raised.y + 15)
+        #expect(highest < raised.y + 100)
+        #expect(snow(on: ledgeOwner, in: simulation) > before * 0.95)
+        #expect(simulation.liveCount == 0)
+    }
+
+    @Test func aWindowComingUpCatchesTheSnowItComesUpUnder() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        // Yanked down, leaving most of its snow in the air.
+        var down = WindowDrag.move(by: CGVector(dx: 0, dy: -220), in: 0.16)
+        down.settling = 0
+        _ = down.run(on: &simulation, ledge: cornered, others: [ground])
+        #expect(snow(on: ledgeOwner, in: simulation) < before * 0.8)
         #expect(!clumps(in: simulation).isEmpty)
+
+        // And straight back up through it, to above where it started.
+        var raised = cornered
+        raised.y += 30
+        simulation.setSurfaces([raised, ground], velocities: [ledgeOwner: CGVector(dx: 0, dy: 6000)])
+
+        // Whatever was in the air over the window is lying on it again.
+        #expect(snow(on: ledgeOwner, in: simulation) > before * 0.9)
+        let stillOverIt = clumps(in: simulation).filter { $0.position.x > 210 && $0.position.x < 590 }
+        #expect(stillOverIt.allSatisfy { $0.position.y > raised.y })
     }
 
-    @Test func flingingAWindowThrowsAllTheSnowTheWayItWasMoving() throws {
+    @Test func aLotOfSnowComingDownAtOnceAllSettles() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = snow(on: ledgeOwner, in: simulation)
+
+        // Stopped hard enough to throw most of the pile into the air together.
+        _ = carry(cornered, at: CGVector(dx: 0, dy: 2400), steps: 3, in: &simulation)
+        var least = before
+        wait(3, in: &simulation) { simulation in
+            least = min(least, simulation.piles[.window(1)]?.pile.totalArea ?? 0)
+        }
+
+        #expect(least < before * 0.5)
+        // The pile rises to meet the last of it, and none of it slips through.
+        #expect(snow(on: ledgeOwner, in: simulation) > before * 0.95)
+    }
+
+    // MARK: Snow on a window that changes
+
+    @Test func resizingAWindowKeepsItsSnowWhereTheEdgeStillIs() throws {
         var simulation = simulationWithSnowOnLedge()
+        let before = try #require(simulation.piles[ledgeOwner]).pile
         let alreadyFalling = clumpSlots(in: simulation)
-
-        var moved = ledge
-        moved.originX += 120
-        moved.exposed = [330...710]
-        simulation.setSurfaces([moved, ground], velocities: [ledgeOwner: CGVector(dx: 2400, dy: 0)])
-
-        #expect(try #require(simulation.piles[ledgeOwner]).pile.isEmpty)
-        let thrown = clumpSlots(in: simulation).subtracting(alreadyFalling).map { simulation.particles[$0] }
-        #expect(!thrown.isEmpty)
-        let meanSpeed = thrown.reduce(0) { $0 + $1.velocity.dx } / CGFloat(thrown.count)
-        #expect(meanSpeed > 300)
-    }
-
-    @Test func resizingAWindowDropsItsSnow() throws {
-        var simulation = simulationWithSnowOnLedge()
 
         var wider = ledge
         wider.width = 520
@@ -192,39 +414,112 @@ struct SnowSimulationTests {
         simulation.setSurfaces([wider, ground], velocities: [ledgeOwner: .zero])
 
         let state = try #require(simulation.piles[ledgeOwner])
-        #expect(state.pile.isEmpty)
         #expect(state.pile.columnCount == 130)
+        #expect(Array(state.pile.heights[0..<100]) == before.heights)
+        #expect(clumpSlots(in: simulation).subtracting(alreadyFalling).isEmpty)
     }
 
-    @Test func snowUnderANewlyCoveredStretchFalls() throws {
+    @Test func shrinkingAWindowDropsOnlyTheSnowWithNoEdgeLeftUnderIt() throws {
+        var simulation = simulationWithSnowOnLedge()
+        let before = try #require(simulation.piles[ledgeOwner]).pile
+        let alreadyFalling = clumpSlots(in: simulation)
+
+        var narrower = ledge
+        narrower.width = 240
+        narrower.exposed = [210...430]
+        simulation.setSurfaces([narrower, ground], velocities: [ledgeOwner: .zero])
+
+        let state = try #require(simulation.piles[ledgeOwner])
+        #expect(state.pile.columnCount == 60)
+        #expect(state.pile.heights == Array(before.heights[0..<60]))
+        let fresh = clumpSlots(in: simulation).subtracting(alreadyFalling).map { simulation.particles[$0] }
+        #expect(!fresh.isEmpty)
+        // It falls from beyond the new end of the window, and will not land on the window again.
+        #expect(fresh.allSatisfy { $0.position.x > 436 && $0.ignoredOwner == ledgeOwner })
+    }
+
+    @Test func draggingAWindowsLeftEdgeLeavesTheSnowWhereItIsOnTheScreen() throws {
         var simulation = simulationWithSnowOnLedge()
         let before = try #require(simulation.piles[ledgeOwner]).pile
 
+        // The left edge is dragged 60 points to the right. The right edge stays where it is.
+        var trimmed = ledge
+        trimmed.originX = 260
+        trimmed.width = 340
+        trimmed.exposed = [270...590]
+        simulation.setSurfaces([trimmed, ground], velocities: [ledgeOwner: CGVector(dx: 900, dy: 0)])
+
+        let state = try #require(simulation.piles[ledgeOwner])
+        #expect(state.pile.columnCount == 85)
+        for index in 0..<85 { #expect(state.pile.heights[index] == before.heights[index + 15]) }
+        // Only a change of length: nothing was jerked from under the snow.
+        #expect(state.load.isAtRest)
+        run(&simulation, seconds: 0.2)
+        #expect(try #require(simulation.piles[ledgeOwner]).load.isAtRest)
+    }
+
+    @Test func snowUnderACoveredStretchStaysAndWaits() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        let before = try #require(simulation.piles[ledgeOwner]).pile
+
         // Another window now covers the right half of the edge.
+        var covered = cornered
+        covered.exposed = [210...400]
+        simulation.setSurfaces([covered, ground])
+        run(&simulation, seconds: 5)
+
+        // Nothing fell, not even where the snow now ends in mid-air against the other window.
+        var state = try #require(simulation.piles[ledgeOwner])
+        #expect(state.pile.heights == before.heights)
+        #expect(simulation.liveCount == 0)
+
+        // And it is all still there when the other window goes away.
+        simulation.setSurfaces([cornered, ground])
+        run(&simulation, seconds: 2)
+        state = try #require(simulation.piles[ledgeOwner])
+        #expect(state.pile.heights == before.heights)
+    }
+
+    @Test func nothingLandsOnAStretchThatIsCovered() throws {
+        var simulation = simulationWithSnowOnLedge(seconds: 30)
         var covered = ledge
         covered.exposed = [210...400]
         simulation.setSurfaces([covered, ground])
+        let state = try #require(simulation.piles[ledgeOwner])
+        let hidden = state.pile.area(in: [50..<100])
+        let showing = state.pile.area(in: [0..<50])
+
+        run(&simulation, seconds: 30)
 
         let after = try #require(simulation.piles[ledgeOwner]).pile
-        #expect(after.area(in: [50..<100]) == 0)
-        #expect(abs(after.area(in: [0..<50]) - before.area(in: [0..<50])) < 0.01)
-        #expect(!clumps(in: simulation).isEmpty)
+        #expect(after.area(in: [50..<100]) == hidden)
+        #expect(after.area(in: [0..<50]) > showing)
     }
 
-    @Test func snowDoesNotLandBackOnTheWindowItFellFrom() throws {
-        var simulation = simulationWithSnowOnLedgeAndClearSky()
+    @Test func aWindowWhollyBehindAnotherKeepsItsSnow() throws {
+        var simulation = simulationWithSnowOnLedge(seconds: 30)
+        let before = try #require(simulation.piles[ledgeOwner]).pile
 
-        // Drag the window quickly downward: its snow is left hanging above the new top edge.
-        var lowered = ledge
-        lowered.y -= 40
-        simulation.setSurfaces([lowered, ground], velocities: [ledgeOwner: CGVector(dx: 0, dy: -2400)])
-        #expect(try #require(simulation.piles[ledgeOwner]).pile.isEmpty)
-        #expect(!clumps(in: simulation).isEmpty)
+        var buried = ledge
+        buried.exposed = []
+        simulation.setSurfaces([buried, ground])
+        run(&simulation, seconds: 20)
 
-        // The clumps fall straight through the edge they came from and reach the ground.
-        run(&simulation, seconds: 6)
-        #expect(try #require(simulation.piles[ledgeOwner]).pile.isEmpty)
-        #expect(simulation.liveCount == 0)
+        #expect(try #require(simulation.piles[ledgeOwner]).pile.heights == before.heights)
+    }
+
+    @Test func closingAWindowDropsOnlyTheSnowThatCouldBeSeen() throws {
+        var simulation = simulationWithSnowLaidOnLedge()
+        var covered = cornered
+        covered.exposed = [210...400]
+        simulation.setSurfaces([covered, ground])
+
+        simulation.setSurfaces([ground])
+
+        #expect(simulation.piles[ledgeOwner] == nil)
+        let falling = clumps(in: simulation)
+        #expect(!falling.isEmpty)
+        #expect(falling.allSatisfy { $0.position.x < 406 })
     }
 
     // MARK: Paths

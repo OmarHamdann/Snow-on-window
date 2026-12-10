@@ -12,6 +12,16 @@ private final class OverlayWindow: NSWindow {
     }
 }
 
+/// Passes on each frame of the display, for as long as something needs to be kept up with.
+private final class FrameTicker: NSObject {
+    /// Called with how long one frame lasts, in seconds.
+    var onFrame: ((CFTimeInterval) -> Void)?
+
+    @objc func tick(_ link: CADisplayLink) {
+        onFrame?(link.targetTimestamp - link.timestamp)
+    }
+}
+
 /// Owns the transparent, click-through window that covers one screen, and the weather drawn in it.
 @MainActor
 final class OverlayWindowController {
@@ -28,6 +38,20 @@ final class OverlayWindowController {
     /// Where the Dock is on this screen, as far as that can be worked out.
     private var dock: DockGeometry?
     private var ploughsAutomatically = true
+    private var options = EffectOptions()
+    /// Called when a snowman has been built on this screen, with where its feet are in AppKit
+    /// screen coordinates and which hat and scarf it wears.
+    var onSnowmanBuilt: ((CGPoint, Int) -> Void)?
+    /// Called when a thrown snowball arrives on this screen, with where in AppKit screen
+    /// coordinates, how fast it was going (y pointing up) and how big it was.
+    var onSnowballStrike: ((CGPoint, CGVector, CGFloat) -> Void)?
+    /// Called in every frame while a window is being moved, with where the left end of its top
+    /// edge is at that instant in AppKit screen coordinates, and with `nil` once it has stopped.
+    var onFollow: ((Surface.Owner, CGPoint?) -> Void)?
+    /// The edges things can land on, in global display coordinates, as last worked out.
+    private(set) var displaySurfaces: [Surface] = []
+    /// Developer aid: stands in for the real pointer, in scene coordinates.
+    var debugPointer: CGPoint?
     private var sleigh: CALayer?
     private var sleighTimer: Timer?
     private var effect: EffectEngine
@@ -46,12 +70,28 @@ final class OverlayWindowController {
     private var rainbow: CALayer?
     private var rainbowTimer: Timer?
 
+    /// The windows being moved right now: where each was in the last frame and when that was,
+    /// and when it last moved.
+    private var followed: [WindowID: (bounds: CGRect, seen: CFTimeInterval, lastMoved: CFTimeInterval)] = [:]
+    /// Runs only while a window is being moved.
+    private var followLink: CADisplayLink?
+    private let followTicker = FrameTicker()
+    private let windowReader = CGWindowListProvider()
+    /// A window that has stayed put for this long is no longer asked about in every frame.
+    private static let followLinger: CFTimeInterval = 0.25
+    /// The windows changed while the weather could not be seen, and the effect has yet to be told.
+    private var windowsAreStale = false
+
     /// macOS reports whether any part of a window can be seen. That report is how the overlay knows
     /// it is behind a full-screen app, on a locked screen, or on a sleeping display. It is trusted only
     /// after it has said "visible" once, so a system that never reports visibility cannot stop the weather.
     private var hasBeenSeen = false
     /// Testing aid: keep running even when the overlay cannot be seen.
     private let ignoresVisibility: Bool
+    /// Developer aid: carry on as if the overlay could not be seen.
+    var debugHidden = false {
+        didSet { updateRendering() }
+    }
 
     private static let rainbowDuration: TimeInterval = 18
     private static let sleighDuration: TimeInterval = 13
@@ -123,6 +163,11 @@ final class OverlayWindowController {
 
     var debugDeviation: CGFloat { effect.debugDeviation }
 
+    /// Developer aids: see `EffectEngine`.
+    func debugLayDown(depth: CGFloat) { effect.debugLayDown(depth: depth) }
+    func debugLines() -> [String] { effect.debugLines() }
+    func debugWatch(_ window: WindowID) -> String? { effect.debugWatch(.window(window)) }
+
     // MARK: - Weather
 
     /// Sets which weather this screen shows and how much of it.
@@ -152,7 +197,20 @@ final class OverlayWindowController {
         effect.particleLimit = particleLimit
         effect.framesPerSecond = plan.framesPerSecond
         effect.intensity = plan.intensity * userIntensity
-        (effect as? WinterExtras)?.ploughsAutomatically = ploughsAutomatically
+        effect.options = options
+        if let winter = effect as? WinterExtras {
+            winter.ploughsAutomatically = ploughsAutomatically
+            winter.onSnowmanBuilt = { [weak self] feet, variant in
+                guard let self else { return }
+                let frame = self.geometry.frame
+                self.onSnowmanBuilt?(CGPoint(x: frame.minX + feet.x, y: frame.minY + feet.y), variant)
+            }
+            winter.onSnowballStrike = { [weak self] point, velocity, radius in
+                guard let self else { return }
+                let frame = self.geometry.frame
+                self.onSnowballStrike?(CGPoint(x: frame.minX + point.x, y: frame.minY + point.y), velocity, radius)
+            }
+        }
         // Nothing moves unless the overlay is running.
         effect.setPaused(!isRendering)
         host.addSublayer(effect.layer)
@@ -180,7 +238,85 @@ final class OverlayWindowController {
         pushWindows()
     }
 
+    // MARK: - Options and the pointer
+
+    func setOptions(_ newOptions: EffectOptions) {
+        guard newOptions != options else { return }
+        options = newOptions
+        effect.options = newOptions
+    }
+
+    /// Where the pointer is on this screen, in scene coordinates, or nil if it is on another screen.
+    /// This is its position and nothing more: no clicks, no keys, nothing about what it is over.
+    private func pointerInScene() -> CGPoint? {
+        if let debugPointer { return debugPointer }
+        let pointer = NSEvent.mouseLocation
+        let frame = geometry.frame
+        guard frame.contains(pointer) else { return nil }
+        return CGPoint(x: pointer.x - frame.minX, y: pointer.y - frame.minY)
+    }
+
+    /// Developer aid: makes an occasional event of the current weather happen now.
+    func debugTrigger(_ name: String) -> Bool {
+        isRendering && effect.debugTrigger(name)
+    }
+
     // MARK: - Winter extras
+
+    /// Starts building a snowman on this screen. Returns false if it cannot be shown being built here.
+    /// - Parameters:
+    ///   - x: Where along the bottom of the screen it is wanted, in AppKit screen coordinates; `nil` for anywhere.
+    ///   - taken: Where snowmen already stand along the bottom of this screen, in the same coordinates.
+    @discardableResult
+    func buildSnowman(variant: Int, nearScreenX x: CGFloat? = nil, avoiding taken: [CGFloat] = []) -> Bool {
+        guard isRendering else { return false }
+        let left = geometry.frame.minX
+        return (effect as? WinterExtras)?.buildSnowman(
+            variant: variant, near: x.map { $0 - left }, avoiding: taken.map { $0 - left }
+        ) ?? false
+    }
+
+    /// A snowball has broken at a point on this screen (AppKit screen coordinates), and what it
+    /// was made of flies out as loose snow.
+    func scatterSnow(ofBallWithRadius radius: CGFloat, atScreenPoint point: CGPoint, velocity: CGVector, onAnEdge: Bool) {
+        guard isRendering, let winter = effect as? WinterExtras else { return }
+        winter.scatterSnow(
+            ofBallWithRadius: radius,
+            at: CGPoint(x: point.x - geometry.frame.minX, y: point.y - geometry.frame.minY),
+            velocity: velocity, onAnEdge: onAnEdge
+        )
+    }
+
+    /// Something has landed in the snow on a stretch of an edge on this screen, and knocks some of it into the air.
+    /// - Parameter stretch: Along the edge, in AppKit screen coordinates.
+    func kickUpSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat) {
+        guard isRendering, let winter = effect as? WinterExtras else { return }
+        let left = geometry.frame.minX
+        winter.kickUpSnow(
+            from: owner, stretch: (stretch.lowerBound - left)...(stretch.upperBound - left), share: share, speed: speed
+        )
+    }
+
+    /// Takes the snow off a stretch of an edge on this screen, for a snowball being rolled over it.
+    /// - Parameter stretch: Along the edge, in AppKit screen coordinates.
+    /// - Returns: How much snow was there, in square points.
+    func gatherSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>) -> CGFloat {
+        guard isRendering, let winter = effect as? WinterExtras else { return 0 }
+        let left = geometry.frame.minX
+        return winter.gatherSnow(from: owner, stretch: (stretch.lowerBound - left)...(stretch.upperBound - left))
+    }
+
+    /// How deep the snow lies on an edge at a spot on this screen (AppKit screen coordinates), in points.
+    func snowDepth(on owner: Surface.Owner, atScreenX x: CGFloat) -> CGFloat {
+        guard isRendering, let winter = effect as? WinterExtras else { return 0 }
+        return winter.snowDepth(on: owner, at: x - geometry.frame.minX)
+    }
+
+    /// Shows a puff of snow where a snowball burst, at a point in AppKit screen coordinates.
+    func puff(atScreenPoint point: CGPoint) {
+        guard isRendering, let winter = effect as? WinterExtras else { return }
+        winter.puff(at: CGPoint(x: point.x - geometry.frame.minX, y: point.y - geometry.frame.minY))
+    }
 
     func setPloughsAutomatically(_ automatic: Bool) {
         ploughsAutomatically = automatic
@@ -191,6 +327,13 @@ final class OverlayWindowController {
     func sendSnowplough() -> Bool {
         guard isRendering else { return false }
         return (effect as? WinterExtras)?.sendSnowplough() ?? false
+    }
+
+    /// Melts away the snow that has settled on this screen. Returns false if there was none.
+    @discardableResult
+    func clearSnow() -> Bool {
+        guard isRendering else { return false }
+        return (effect as? WinterExtras)?.clearSnow() ?? false
     }
 
     /// Throws a snowball at a spot on this screen.
@@ -335,7 +478,7 @@ final class OverlayWindowController {
     private func updateRendering() {
         let seen = window.occlusionState.contains(.visible)
         if seen { hasBeenSeen = true }
-        let hidden = hasBeenSeen && !seen && !ignoresVisibility
+        let hidden = (hasBeenSeen && !seen && !ignoresVisibility) || debugHidden
 
         let shouldRender = plan.isRunning && isOrderedIn && !hidden
         guard shouldRender != isRendering else { return }
@@ -344,10 +487,12 @@ final class OverlayWindowController {
         // Pausing freezes everything where it is; resuming carries on from the same instant.
         effect.setPaused(!shouldRender)
         if shouldRender {
+            if windowsAreStale { pushWindows() }
             startTimer()
         } else {
             timer?.invalidate()
             timer = nil
+            stopFollowing()
         }
         onRenderingChange?()
     }
@@ -360,6 +505,7 @@ final class OverlayWindowController {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.updates += 1
+                if self.options.reactsToPointer { self.effect.pointerMoved(to: self.pointerInScene()) }
                 self.effect.advance()
             }
         }
@@ -381,6 +527,7 @@ final class OverlayWindowController {
         rainbowTimer = nil
         sleighTimer?.invalidate()
         sleighTimer = nil
+        stopFollowing()
         window.orderOut(nil)
         window.close()
     }
@@ -396,14 +543,105 @@ final class OverlayWindowController {
     /// - Parameter velocities: Window speeds in global display coordinates (y down), points per second.
     func windowsDidChange(_ windows: [WindowInfo], velocities: [WindowID: CGVector]) {
         lastWindows = windows
+        guard isRendering || skyIsEmpty else {
+            // The weather cannot be seen just now, so there is nothing to show sliding off, and
+            // a clock that has stopped cannot say how hard a window was jerked. The windows are
+            // taken in as they then are when the weather is back, with whatever lay on them.
+            windowsAreStale = true
+            return
+        }
         pushWindows(velocities: velocities)
+        follow(velocities.keys)
+    }
+
+    // MARK: - Keeping up with a window that is being moved
+
+    /// Starts asking where these windows are in every frame of the display.
+    ///
+    /// The window list is read about thirty times a second while something moves, and each
+    /// reading is already history when it arrives. Drawn at the readings, a pile of snow trails a
+    /// window dragged at an everyday pace by fifty points or more and moves in jumps. So for as
+    /// long as a window keeps moving, what lies on it is put where the window is in each frame.
+    /// What happens to the snow is still decided from the readings; this is only where it is drawn.
+    private func follow(_ windows: some Sequence<WindowID>) {
+        guard isRendering else { return }
+        let now = CACurrentMediaTime()
+        for id in windows where displaySurfaces.contains(where: { $0.owner == .window(id) }) {
+            followed[id] = (followed[id]?.bounds ?? .null, followed[id]?.seen ?? now, now)
+        }
+        guard !followed.isEmpty, followLink == nil else { return }
+        followTicker.onFrame = { [weak self] frameDuration in
+            MainActor.assumeIsolated { self?.followFrame(lasting: frameDuration) }
+        }
+        let link = view.displayLink(target: followTicker, selector: #selector(FrameTicker.tick(_:)))
+        // No more often than the weather itself is drawn.
+        let rate = Float(plan.framesPerSecond)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate / 2, maximum: rate, preferred: rate)
+        // .common keeps it going while a window is being dragged.
+        link.add(to: .main, forMode: .common)
+        followLink = link
+    }
+
+    /// What is put on the screen now is seen a frame from now, by when the window has moved on.
+    /// So a window that is moving is taken to be most of a frame further along its way. Not a
+    /// whole one: the system places a dragged window a little before the frame is shown, and
+    /// snow that trails by a hair looks right where snow that leads does not.
+    private static let followLead = 0.8
+
+    private func followFrame(lasting frameDuration: CFTimeInterval) {
+        let now = CACurrentMediaTime()
+        let frame = geometry.displayFrame
+        for (id, last) in followed {
+            let owner = Surface.Owner.window(id)
+            guard now - last.lastMoved <= Self.followLinger,
+                  let bounds = windowReader.bounds(of: id),
+                  let surface = displaySurfaces.first(where: { $0.owner == owner }) else {
+                // It has stopped, closed, or left this screen. The readings have caught up by now.
+                followed[id] = nil
+                tellFollowers(owner, nil)
+                continue
+            }
+            let moved = !last.bounds.isNull && bounds != last.bounds
+            followed[id] = (bounds, now, moved ? now : last.lastMoved)
+            // An edge that is changing length is left to the readings, which keep its snow where
+            // it is on the screen while the edge moves under it.
+            guard abs(bounds.width - surface.width) < 0.5 else {
+                tellFollowers(owner, nil)
+                continue
+            }
+            var origin = CGPoint(x: bounds.minX - frame.minX, y: frame.maxY - bounds.minY)
+            let elapsed = now - last.seen
+            if moved, elapsed > 0.004, elapsed < 0.05, frameDuration > 0, frameDuration < 0.05 {
+                // Scene y points up, display y points down.
+                let ahead = CGFloat(Self.followLead * frameDuration / elapsed)
+                origin.x += (bounds.minX - last.bounds.minX) * ahead
+                origin.y -= (bounds.minY - last.bounds.minY) * ahead
+            }
+            tellFollowers(owner, origin)
+        }
+        if followed.isEmpty { stopFollowing() }
+    }
+
+    /// Passes on where a window's top edge is in this frame, in scene coordinates: to the weather,
+    /// for the snow lying on it, and to whoever else has something standing on it.
+    private func tellFollowers(_ owner: Surface.Owner, _ origin: CGPoint?) {
+        effect.follow(owner, to: origin)
+        let frame = geometry.frame
+        onFollow?(owner, origin.map { CGPoint(x: frame.minX + $0.x, y: frame.minY + $0.y) })
+    }
+
+    private func stopFollowing() {
+        followLink?.invalidate()
+        followLink = nil
+        for id in followed.keys { tellFollowers(.window(id), nil) }
+        followed.removeAll()
     }
 
     private func pushWindows(velocities: [WindowID: CGVector] = [:]) {
-        let options = SurfaceOptions(topInset: geometry.topInset, dock: dock)
-        let surfaces = SurfaceComputer
-            .surfaces(for: lastWindows, screen: geometry.displayFrame, options: options)
-            .map { $0.inScene(of: geometry.displayFrame) }
+        windowsAreStale = false
+        let surfaceOptions = SurfaceOptions(topInset: geometry.topInset, dock: dock)
+        displaySurfaces = SurfaceComputer.surfaces(for: lastWindows, screen: geometry.displayFrame, options: surfaceOptions)
+        let surfaces = displaySurfaces.map { $0.inScene(of: geometry.displayFrame) }
 
         var sceneVelocities: [Surface.Owner: CGVector] = [:]
         for (id, velocity) in velocities {

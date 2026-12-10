@@ -1,14 +1,18 @@
 import AppKit
 import SnowCore
 
-/// What the Winter Extras menu needs from the rest of the app.
+/// What the menu and the settings window need from the rest of the app to act on the weather.
 struct WinterMenuActions {
     var isSnowing: () -> Bool
     var snowmanCount: () -> Int
-    var addSnowman: () -> Void
+    /// Does one of the things that also has a keyboard shortcut: switch the weather on or off,
+    /// throw a snowball, build a snowman and so on.
+    var perform: (ShortcutAction) -> Void
     var removeAllSnowmen: () -> Void
-    var sendSnowplough: () -> Void
-    var sendSleigh: () -> Void
+    var penguinCount: () -> Int
+    var removeAllPenguins: () -> Void
+    /// Puts a ready-made scene into effect, switching the weather on if it was off.
+    var chooseScene: (WeatherScene) -> Void
 }
 
 /// The menu bar icon and its menu: what the weather is doing, which weather, how much, and where.
@@ -20,19 +24,34 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let openSettings: () -> Void
     private let winterItem = NSMenuItem()
     private let snowballsItem = NSMenuItem()
+    private let throwSnowballItem = NSMenuItem()
+    private let flurryItem = NSMenuItem()
+    private let sweepItem = NSMenuItem()
     private let autoPloughItem = NSMenuItem()
     private let sendPloughItem = NSMenuItem()
     private let sleighItem = NSMenuItem()
     private let sendSleighItem = NSMenuItem()
     private let addSnowmanItem = NSMenuItem()
+    private let rollSnowballItem = NSMenuItem()
     private let removeSnowmenItem = NSMenuItem()
+    private let addPenguinItem = NSMenuItem()
+    private let removePenguinsItem = NSMenuItem()
     private let statusItem: NSStatusItem
     private let statusLine = NSMenuItem()
     private let toggleItem = NSMenuItem()
     private var effectItems: [EffectKind: NSMenuItem] = [:]
+    private let scenesItem = NSMenuItem()
+    private var sceneItems: [WeatherScene: NSMenuItem] = [:]
+    private let nextSceneItem = NSMenuItem()
+    private let rhythmItem = NSMenuItem()
+    private var rhythmItems: [WeatherRhythm: NSMenuItem] = [:]
+    private let gustsItem = NSMenuItem()
+    private let clearSnowItem = NSMenuItem()
     private let intensitySlider = NSSlider()
     private let windSlider = NSSlider()
     private let rainbowItem = NSMenuItem()
+    private let lightningItem = NSMenuItem()
+    private let pointerItem = NSMenuItem()
     private let wallpaperItem = NSMenuItem()
     private let batteryItem = NSMenuItem()
     private let screensItem = NSMenuItem()
@@ -86,6 +105,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        scenesItem.submenu = makeScenesMenu()
+        menu.addItem(scenesItem)
+        rhythmItem.submenu = makeRhythmMenu()
+        menu.addItem(rhythmItem)
+        menu.addItem(.separator())
+
         menu.addItem(makeSliderItem(
             label: intensityLabel, slider: intensitySlider,
             range: Settings.intensityRange, action: #selector(intensityChanged)
@@ -96,11 +121,22 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         ))
         // A notch in the middle of the wind slider marks "calm".
         windSlider.numberOfTickMarks = 3
+        gustsItem.target = self
+        gustsItem.action = #selector(toggleGusts)
+        menu.addItem(gustsItem)
         menu.addItem(.separator())
 
         rainbowItem.target = self
         rainbowItem.action = #selector(toggleRainbow)
         menu.addItem(rainbowItem)
+
+        lightningItem.target = self
+        lightningItem.action = #selector(toggleLightning)
+        menu.addItem(lightningItem)
+
+        pointerItem.target = self
+        pointerItem.action = #selector(togglePointerPlay)
+        menu.addItem(pointerItem)
 
         wallpaperItem.target = self
         wallpaperItem.action = #selector(toggleWallpaper)
@@ -144,11 +180,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     /// Puts every title into the language in use and lays the menu out in that language's reading direction.
     func applyLanguage() {
         let direction = Localizer.shared.layoutDirection
-        for menu in [statusItem.menu, screensItem.submenu, winterItem.submenu] {
+        for menu in [statusItem.menu, screensItem.submenu, winterItem.submenu, scenesItem.submenu, rhythmItem.submenu] {
             menu?.userInterfaceLayoutDirection = direction
         }
 
         for (kind, item) in effectItems { item.title = kind.localizedName }
+        scenesItem.title = L10n.text("menu.scenes", "Scenes")
+        for (scene, item) in sceneItems { item.title = scene.localizedName }
+        nextSceneItem.title = ShortcutAction.nextScene.localizedName
+        rhythmItem.title = L10n.text("menu.rhythm", "Automatic Weather")
+        for (rhythm, item) in rhythmItems { item.title = rhythm.localizedName }
+        gustsItem.title = L10n.text("menu.gusts", "Gusty Wind")
+        gustsItem.toolTip = L10n.text(
+            "menu.gusts.tip",
+            "Every so often the wind rises for a few seconds and dies away again. While it blows, loose snow comes off the tops of windows and leaves are lifted from where they lie."
+        )
+        clearSnowItem.title = ShortcutAction.clearSnow.localizedName
+        clearSnowItem.toolTip = L10n.text(
+            "winter.clearSnow.tip", "Melts away the snow that has settled. Snowmen, snowballs and penguins stay."
+        )
         layoutSliderRow(
             label: intensityLabel, slider: intensitySlider,
             title: L10n.text("menu.intensity", "Intensity"), mirrorsSlider: true
@@ -160,6 +210,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             title: L10n.text("menu.wind", "Wind"), mirrorsSlider: false
         )
         rainbowItem.title = L10n.text("menu.rainbow", "Rainbow After Rain")
+        lightningItem.title = L10n.text("menu.lightning", "Lightning with Rain")
+        pointerItem.title = L10n.text("menu.pointerPlay", "Weather Plays with the Pointer")
+        pointerItem.toolTip = L10n.text(
+            "menu.pointerPlay.tip",
+            "Leaves and petals are swept aside as the pointer passes, and fireflies gather where it rests."
+        )
         wallpaperItem.title = L10n.text("menu.wallpaper", "Change Wallpaper with the Weather")
         wallpaperItem.toolTip = L10n.text(
             "menu.wallpaper.tip",
@@ -169,12 +225,34 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         screensItem.title = L10n.text("menu.screens", "Screens")
         winterItem.title = L10n.text("menu.winter", "Winter Extras")
         snowballsItem.title = L10n.text("winter.snowballs", "Throw Snowballs on Click")
+        throwSnowballItem.title = ShortcutAction.throwSnowball.localizedName
+        throwSnowballItem.toolTip = L10n.text(
+            "winter.throwSnowball.tip",
+            "A snowball flies in and bursts into loose snow where it lands. One that hits a snowman rocks it."
+        )
+        flurryItem.title = ShortcutAction.snowballFlurry.localizedName
         autoPloughItem.title = L10n.text("winter.autoPlough", "Snowplough Clears the Dock")
         sendPloughItem.title = L10n.text("winter.sendPlough", "Send Snowplough Now")
         sleighItem.title = L10n.text("winter.sleigh", "Sleigh Fly-Bys")
         sendSleighItem.title = L10n.text("winter.sendSleigh", "Send Sleigh Now")
-        addSnowmanItem.title = L10n.text("winter.addSnowman", "Add Snowman")
+        addSnowmanItem.title = L10n.text("winter.buildSnowman", "Build a Snowman")
+        sweepItem.title = L10n.text("winter.sweep", "Roll Snowballs with the Pointer")
+        sweepItem.toolTip = L10n.text(
+            "winter.sweep.tip",
+            "Sweep the pointer through settled snow and it rolls up into a snowball, which rolls on when you let it go. Pick one up and let go mid-swing to throw it. Dropped or thrown, it breaks where it lands and falls as snow again."
+        )
+        rollSnowballItem.title = L10n.text("winter.rollSnowball", "Roll a Snowball")
+        rollSnowballItem.toolTip = L10n.text(
+            "winter.rollSnowball.tip",
+            "Drag the snowball along the snow and it grows. Stack three, biggest at the bottom, and they become a snowman."
+        )
         removeSnowmenItem.title = L10n.text("winter.removeSnowmen", "Remove All Snowmen")
+        addPenguinItem.title = ShortcutAction.addPenguin.localizedName
+        addPenguinItem.toolTip = L10n.text(
+            "winter.addPenguin.tip",
+            "A penguin drops in and waddles about on window tops, the Dock and the bottom of the screen. Drag it to move it, click it for a flap, and right-click to remove it."
+        )
+        removePenguinsItem.title = L10n.text("winter.removePenguins", "Remove All Penguins")
         settingsItem.title = L10n.text("menu.settings", "Settings…")
         quitItem.title = L10n.text("menu.quit", "Quit Snowdrift")
         refresh()
@@ -193,25 +271,64 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         for (kind, item) in effectItems {
             item.state = kind == settings.effect ? .on : .off
         }
+        let scene = WeatherScene.current(in: settings)
+        for (each, item) in sceneItems { item.state = each == scene ? .on : .off }
+        let rhythm = settings.weatherRhythm
+        for (each, item) in rhythmItems { item.state = each == rhythm ? .on : .off }
+        gustsItem.state = settings.gustyWind ? .on : .off
         // Left alone while being dragged, so the knob does not fight the pointer.
         if intensitySlider.doubleValue != settings.intensity { intensitySlider.doubleValue = settings.intensity }
         if windSlider.doubleValue != settings.wind { windSlider.doubleValue = settings.wind }
         rainbowItem.state = settings.rainbowAfterRain ? .on : .off
+        lightningItem.state = settings.lightning ? .on : .off
+        pointerItem.state = settings.pointerPlay ? .on : .off
         wallpaperItem.state = settings.changesWallpaper ? .on : .off
         batteryItem.state = settings.pausesOnBattery ? .on : .off
 
         // The extras belong to the snow, so the things that act at once are only offered while it snows.
         let snowing = winter.isSnowing()
         snowballsItem.state = settings.throwsSnowballs ? .on : .off
+        sweepItem.state = settings.sweepsSnowballs ? .on : .off
         autoPloughItem.state = settings.ploughsDockAutomatically ? .on : .off
         sleighItem.state = settings.sleighVisits ? .on : .off
         sendPloughItem.isEnabled = snowing
         sendSleighItem.isEnabled = snowing
         addSnowmanItem.isEnabled = snowing
+        rollSnowballItem.isEnabled = snowing
+        throwSnowballItem.isEnabled = snowing
+        flurryItem.isEnabled = snowing
+        clearSnowItem.isEnabled = snowing
+        showShortcut(.toggleWeather, on: toggleItem)
+        showShortcut(.nextScene, on: nextSceneItem)
+        showShortcut(.clearSnow, on: clearSnowItem)
+        showShortcut(.throwSnowball, on: throwSnowballItem)
+        showShortcut(.snowballFlurry, on: flurryItem)
+        showShortcut(.rollSnowball, on: rollSnowballItem)
+        showShortcut(.buildSnowman, on: addSnowmanItem)
+        addPenguinItem.isEnabled = snowing && winter.penguinCount() < PenguinStage.limit
+        showShortcut(.addPenguin, on: addPenguinItem)
+        removePenguinsItem.isEnabled = winter.penguinCount() > 0
+        showShortcut(.sendSnowplough, on: sendPloughItem)
+        showShortcut(.sendSleigh, on: sendSleighItem)
         removeSnowmenItem.isEnabled = winter.snowmanCount() > 0
         statusLine.title = status().localizedDescription
         // A dimmed icon shows at a glance that the weather is off.
         statusItem.button?.appearsDisabled = !isOn
+    }
+
+    /// Shows an item's keyboard shortcut beside it, while shortcuts are switched on.
+    private func showShortcut(_ action: ShortcutAction, on item: NSMenuItem) {
+        guard settings.keyboardShortcuts else {
+            if !item.keyEquivalent.isEmpty { item.keyEquivalent = "" }
+            return
+        }
+        let keys = settings.shortcutKeys
+        var held: NSEvent.ModifierFlags = [.control, .option]
+        if keys.usesShift { held.insert(.shift) }
+        if keys.usesCommand { held.insert(.command) }
+        let letter = String(action.key).lowercased()
+        if item.keyEquivalent != letter { item.keyEquivalent = letter }
+        if item.keyEquivalentModifierMask != held { item.keyEquivalentModifierMask = held }
     }
 
     /// One entry per connected screen, ticked where the weather is on.
@@ -239,15 +356,55 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
 
         add(snowballsItem, #selector(toggleSnowballs))
+        add(throwSnowballItem, #selector(throwSnowball))
+        add(flurryItem, #selector(snowballFlurry))
         menu.addItem(.separator())
         add(autoPloughItem, #selector(toggleAutoPlough))
         add(sendPloughItem, #selector(sendPlough))
+        add(clearSnowItem, #selector(clearSnow))
         menu.addItem(.separator())
         add(sleighItem, #selector(toggleSleigh))
         add(sendSleighItem, #selector(sendSleigh))
         menu.addItem(.separator())
+        add(sweepItem, #selector(toggleSweep))
         add(addSnowmanItem, #selector(addSnowman))
+        add(rollSnowballItem, #selector(rollSnowball))
         add(removeSnowmenItem, #selector(removeSnowmen))
+        menu.addItem(.separator())
+        add(addPenguinItem, #selector(addPenguin))
+        add(removePenguinsItem, #selector(removePenguins))
+        return menu
+    }
+
+    /// The ready-made scenes, and the command that moves on to the next one.
+    private func makeScenesMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for scene in WeatherScene.allCases {
+            let item = NSMenuItem(title: "", action: #selector(chooseScene(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = scene.rawValue
+            menu.addItem(item)
+            sceneItems[scene] = item
+        }
+        menu.addItem(.separator())
+        nextSceneItem.target = self
+        nextSceneItem.action = #selector(nextScene)
+        menu.addItem(nextSceneItem)
+        return menu
+    }
+
+    /// The ways the weather can change by itself; one of them is always ticked.
+    private func makeRhythmMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for rhythm in WeatherRhythm.allCases {
+            let item = NSMenuItem(title: "", action: #selector(chooseRhythm(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = rhythm.rawValue
+            menu.addItem(item)
+            rhythmItems[rhythm] = item
+        }
         return menu
     }
 
@@ -307,7 +464,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
                     line += item.title
                     if item.state == .on { line += "  ✓" }
                     if !item.isEnabled { line += "  (dimmed)" }
-                    if !item.keyEquivalent.isEmpty { line += "  ⌘" + item.keyEquivalent.uppercased() }
+                    if !item.keyEquivalent.isEmpty {
+                        let held = item.keyEquivalentModifierMask
+                        line += "  " + (held.contains(.control) ? "⌃" : "") + (held.contains(.option) ? "⌥" : "")
+                            + (held.contains(.shift) ? "⇧" : "") + (held.contains(.command) ? "⌘" : "")
+                            + item.keyEquivalent.uppercased()
+                    }
                 }
                 return [line] + (item.submenu.map { lines(of: $0, indent: indent + "    ") } ?? [])
             }
@@ -321,7 +483,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Actions
 
     @objc private func toggleWeather() {
-        settings.isEnabled.toggle()
+        winter.perform(.toggleWeather)
+    }
+
+    @objc private func throwSnowball() {
+        winter.perform(.throwSnowball)
+    }
+
+    @objc private func snowballFlurry() {
+        winter.perform(.snowballFlurry)
     }
 
     @objc private func chooseEffect(_ sender: NSMenuItem) {
@@ -329,6 +499,28 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         settings.effect = kind
         // Choosing a kind of weather is also asking to see it.
         if !settings.isEnabled { settings.isEnabled = true }
+    }
+
+    @objc private func chooseScene(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let scene = WeatherScene(rawValue: name) else { return }
+        winter.chooseScene(scene)
+    }
+
+    @objc private func nextScene() {
+        winter.perform(.nextScene)
+    }
+
+    @objc private func chooseRhythm(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, let rhythm = WeatherRhythm(rawValue: name) else { return }
+        settings.weatherRhythm = rhythm
+    }
+
+    @objc private func toggleGusts() {
+        settings.gustyWind.toggle()
+    }
+
+    @objc private func clearSnow() {
+        winter.perform(.clearSnow)
     }
 
     @objc private func intensityChanged() {
@@ -343,6 +535,14 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleRainbow() {
         settings.rainbowAfterRain.toggle()
+    }
+
+    @objc private func toggleLightning() {
+        settings.lightning.toggle()
+    }
+
+    @objc private func togglePointerPlay() {
+        settings.pointerPlay.toggle()
     }
 
     @objc private func toggleWallpaper() {
@@ -367,7 +567,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func sendPlough() {
-        winter.sendSnowplough()
+        winter.perform(.sendSnowplough)
     }
 
     @objc private func toggleSleigh() {
@@ -375,15 +575,31 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     @objc private func sendSleigh() {
-        winter.sendSleigh()
+        winter.perform(.sendSleigh)
     }
 
     @objc private func addSnowman() {
-        winter.addSnowman()
+        winter.perform(.buildSnowman)
+    }
+
+    @objc private func toggleSweep() {
+        settings.sweepsSnowballs.toggle()
+    }
+
+    @objc private func rollSnowball() {
+        winter.perform(.rollSnowball)
     }
 
     @objc private func removeSnowmen() {
         winter.removeAllSnowmen()
+    }
+
+    @objc private func addPenguin() {
+        winter.perform(.addPenguin)
+    }
+
+    @objc private func removePenguins() {
+        winter.removeAllPenguins()
     }
 
     @objc private func showSettings() {

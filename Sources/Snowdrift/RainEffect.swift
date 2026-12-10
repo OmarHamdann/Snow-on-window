@@ -26,6 +26,16 @@ final class RainEffect: EffectEngine {
     /// second rather than instantly, so dragging a window does not restart hundreds of drops per frame.
     private var pendingSurfaces: [Surface]?
     private var frameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    /// A pale wash over the whole screen that lifts for an instant when lightning strikes, and the bolt itself.
+    private let sheetLayer = CALayer()
+    private let boltLayer = CAShapeLayer()
+    /// When the next lightning is due, on the layer's clock.
+    private var nextLightning: CFTimeInterval?
+    private var strikes = 0
+    /// When the rain started, on the layer's clock: squalls keep time from here.
+    private var startedAt: CFTimeInterval?
+    /// The squall's push as it was last applied, in points per second.
+    private var gust: CGFloat = 0
 
     /// Sideways speed a full wind setting gives the rain, in points per second.
     private static let fullWind: CGFloat = 420
@@ -43,6 +53,26 @@ final class RainEffect: EffectEngine {
         }
         layer.addSublayer(rippleLayer)
         layer.addSublayer(streakLayer)
+
+        sheetLayer.actions = CALayer.noImplicitAnimations
+        sheetLayer.frame = CGRect(origin: .zero, size: size)
+        sheetLayer.backgroundColor = CGColor(srgbRed: 0.84, green: 0.90, blue: 1, alpha: 1)
+        sheetLayer.opacity = 0
+        boltLayer.actions = CALayer.noImplicitAnimations
+        boltLayer.frame = CGRect(origin: .zero, size: size)
+        boltLayer.fillColor = nil
+        boltLayer.strokeColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        boltLayer.lineWidth = 2.4
+        boltLayer.lineJoin = .round
+        boltLayer.lineCap = .round
+        boltLayer.shadowColor = CGColor(srgbRed: 0.62, green: 0.76, blue: 1, alpha: 1)
+        boltLayer.shadowRadius = 9
+        boltLayer.shadowOpacity = 0.95
+        boltLayer.shadowOffset = .zero
+        boltLayer.opacity = 0
+        layer.addSublayer(sheetLayer)
+        layer.addSublayer(boltLayer)
+        applyWind()
     }
 
     // MARK: - EffectEngine
@@ -64,14 +94,35 @@ final class RainEffect: EffectEngine {
     }
 
     var wind: Double = 0.1 {
-        didSet {
-            field.setSlant(CGFloat(wind) * Self.fullWind)
-            sync()
+        didSet { applyWind() }
+    }
+
+    /// The steady wind and the squall of the moment. The squall is followed in steps, because
+    /// every change of wind means laying every lane out afresh.
+    private func applyWind() {
+        let base = CGFloat(wind) * Self.fullWind
+        var pushed: CGFloat = 0
+        if options.gusts {
+            let now = clock.now
+            if startedAt == nil { startedAt = now }
+            let squall = Self.fullWind * CGFloat(0.25 + 0.35 * abs(wind))
+            pushed = Wind(base: base, gustiness: 0, squall: squall)
+                .steppedSquallSpeed(at: CGFloat(now - (startedAt ?? now)))
         }
+        gust = pushed
+        field.setSlant(base + pushed)
+        sync()
     }
 
     /// Rain runs itself; this is only how often it notices that windows have moved.
     let updatesPerSecond = 5
+
+    var options = EffectOptions() {
+        didSet {
+            if !options.lightning { nextLightning = nil }
+            if options.gusts != oldValue.gusts { applyWind() }
+        }
+    }
 
     var framesPerSecond = 60 {
         didSet {
@@ -85,7 +136,7 @@ final class RainEffect: EffectEngine {
     func resize(to size: CGSize) {
         field.resize(to: size)
         CALayer.withoutAnimation {
-            for sublayer in [layer, rippleLayer, streakLayer] {
+            for sublayer in [layer, rippleLayer, streakLayer, sheetLayer, boltLayer] {
                 sublayer.frame = CGRect(origin: .zero, size: size)
             }
         }
@@ -101,9 +152,87 @@ final class RainEffect: EffectEngine {
             pendingSurfaces = nil
             field.setSurfaces(surfaces)
         }
+        if options.gusts { applyWind() }
         // A few new lanes each time, so the whole pattern turns over every ten seconds or so.
         field.reseed(max(1, field.drops.count / 50))
         sync()
+
+        if options.lightning {
+            let now = clock.now
+            if let due = nextLightning, now >= due {
+                strike()
+                nextLightning = nil
+            }
+            if nextLightning == nil {
+                // Every half minute to a minute or so, sooner in heavier rain, never on a fixed beat.
+                nextLightning = now + .random(in: 28...75) / max(intensity, 0.5)
+            }
+        }
+    }
+
+    // MARK: - Lightning
+
+    /// One stroke of lightning: a bolt that flickers twice, and the faintest lift of light across the screen.
+    private func strike() {
+        // Left out for anyone who has asked macOS to reduce motion; sudden flashes are what that is for.
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        strikes += 1
+        let now = clock.now
+        let flicker: [NSNumber] = [0, 0.06, 0.3, 0.42, 1]
+
+        CALayer.withoutAnimation { boltLayer.path = Self.boltPath(in: layer.bounds.size) }
+        let bolt = CAKeyframeAnimation(keyPath: "opacity")
+        bolt.values = [0, 1, 0.2, 0.85, 0]
+        bolt.keyTimes = flicker
+        bolt.duration = 0.55
+        bolt.beginTime = now
+        boltLayer.add(bolt, forKey: "strike")
+
+        // Kept faint on purpose: enough to notice at the edge of sight, not enough to startle.
+        let sheet = CAKeyframeAnimation(keyPath: "opacity")
+        sheet.values = [0, 0.12, 0.025, 0.08, 0]
+        sheet.keyTimes = flicker
+        sheet.duration = 0.7
+        sheet.beginTime = now
+        sheetLayer.add(sheet, forKey: "strike")
+    }
+
+    /// A jagged line from above the top of the screen part of the way down, with a fork or two.
+    private static func boltPath(in size: CGSize) -> CGPath {
+        let path = CGMutablePath()
+        var point = CGPoint(x: .random(in: 0.15...0.85) * size.width, y: size.height + 10)
+        let lowest = CGFloat.random(in: 0.38...0.62) * size.height
+        var lean = CGFloat.random(in: -14...14)
+        var corners: [CGPoint] = [point]
+        path.move(to: point)
+        while point.y > lowest {
+            lean = min(max(lean + .random(in: -16...16), -26), 26)
+            point = CGPoint(x: point.x + lean + .random(in: -26...26), y: point.y - .random(in: 34...68))
+            path.addLine(to: point)
+            corners.append(point)
+        }
+        // Forks leave partway down and die out quickly.
+        for _ in 0..<Int.random(in: 1...2) where corners.count > 4 {
+            var fork = corners[Int.random(in: 2..<(corners.count - 1))]
+            let side: CGFloat = Bool.random() ? 1 : -1
+            path.move(to: fork)
+            for _ in 0..<Int.random(in: 2...4) {
+                fork = CGPoint(x: fork.x + side * .random(in: 18...46), y: fork.y - .random(in: 22...48))
+                path.addLine(to: fork)
+            }
+        }
+        return path
+    }
+
+    func debugTrigger(_ name: String) -> Bool {
+        if name == "squall" {
+            // Brings the next squall on now, by setting the clock it keeps time from.
+            startedAt = clock.now - 19
+            return true
+        }
+        guard name == "lightning" else { return false }
+        strike()
+        return true
     }
 
     func setPaused(_ paused: Bool) {
@@ -132,13 +261,32 @@ final class RainEffect: EffectEngine {
 
     var debugSummary: String {
         let splashing = field.drops.filter(\.splashes).count
-        return "drops=\(field.drops.count)/\(field.targetCount) splashing=\(splashing) surfaces=\(field.surfaces.count)"
+        return "drops=\(field.drops.count)/\(field.targetCount) splashing=\(splashing) surfaces=\(field.surfaces.count) "
+            + "lightning=\(strikes) slant=\(Int(field.slant)) gust=\(Int(gust))"
     }
 
     /// Rain has no step-by-step simulation to drift from, so there is nothing to compare.
     var debugDeviation: CGFloat { 0 }
 
     func debugDraw(in context: CGContext) {
+        let sheetShown = CGFloat((sheetLayer.presentation() ?? sheetLayer).opacity)
+        if sheetShown > 0.001, let tint = sheetLayer.backgroundColor {
+            context.setAlpha(sheetShown)
+            context.setFillColor(tint)
+            context.fill(layer.bounds)
+            context.setAlpha(1)
+        }
+        let boltShown = CGFloat((boltLayer.presentation() ?? boltLayer).opacity)
+        if boltShown > 0.01, let path = boltLayer.path {
+            context.saveGState()
+            context.setAlpha(boltShown)
+            context.addPath(path)
+            context.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+            context.setLineWidth(boltLayer.lineWidth)
+            context.setLineJoin(.round)
+            context.strokePath()
+            context.restoreGState()
+        }
         context.setLineCap(.round)
         for (index, streak) in streaks.enumerated() where index < field.drops.count {
             let presented = streak.presentation() ?? streak

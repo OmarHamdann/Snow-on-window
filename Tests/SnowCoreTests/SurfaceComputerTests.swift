@@ -20,7 +20,9 @@ struct SurfaceComputerTests {
         let surfaces = SurfaceComputer.surfaces(for: [window(1, x: 100, y: 200, w: 600, h: 400)], screen: screen)
 
         #expect(surfaces.count == 2)
-        #expect(surfaces[0] == Surface(owner: .window(1), y: 200, originX: 100, width: 600, exposed: [110...690]))
+        #expect(surfaces[0] == Surface(
+            owner: .window(1), y: 200, originX: 100, width: 600, exposed: [110...690], ledge: 110...690
+        ))
         #expect(surfaces[1] == Surface(owner: .ground, y: 900, originX: 0, width: 1440, exposed: [0...1440]))
     }
 
@@ -52,10 +54,25 @@ struct SurfaceComputerTests {
         #expect(backSurface?.width == 800)
     }
 
-    @Test func aFullyCoveredEdgeGivesNoSurface() {
+    @Test func aFullyCoveredEdgeIsStillThereWithNothingShowing() {
         let front = window(1, x: 0, y: 100, w: 1440, h: 700)
         let back = window(2, x: 200, y: 300, w: 400, h: 200)
-        #expect(windowSurfaces([front, back]).map(\.owner) == [.window(1)])
+        let surfaces = windowSurfaces([front, back])
+
+        #expect(surfaces.map(\.owner) == [.window(1), .window(2)])
+        // Nothing can land on it, but what already lies there has nowhere to go, and waits.
+        let hidden = surfaces.first { $0.owner == .window(2) }
+        #expect(hidden?.exposed == [])
+        #expect(hidden?.ledge == 210...590)
+    }
+
+    @Test func theLedgeIsTheWholeEdgeLessItsCornersWhateverCoversIt() {
+        let front = window(1, x: 300, y: 200, w: 200, h: 300)
+        let back = window(2, x: 100, y: 300, w: 800, h: 400)
+        let surfaces = windowSurfaces([front, back])
+
+        #expect(surfaces.first { $0.owner == .window(2) }?.ledge == 110...890)
+        #expect(surfaces.first { $0.owner == .window(1) }?.ledge == 310...490)
     }
 
     @Test func aWindowBehindNeverHidesTheOneInFront() {
@@ -90,11 +107,13 @@ struct SurfaceComputerTests {
         #expect(windowSurfaces([a, b, back]).first { $0.owner == .window(3) }?.exposed == [110...200, 300...600, 700...890])
     }
 
-    @Test func sliversTooNarrowForSnowAreDropped() {
+    @Test func sliversTooNarrowForSnowDoNotCountAsShowing() {
         // Leaves 5 points showing at the left end of the back window's usable edge.
         let front = window(1, x: 115, y: 250, w: 900, h: 200)
         let back = window(2, x: 100, y: 300, w: 800, h: 400)
-        #expect(windowSurfaces([front, back]).map(\.owner) == [.window(1)])
+        let surfaces = windowSurfaces([front, back])
+        #expect(surfaces.map(\.owner) == [.window(1), .window(2)])
+        #expect(surfaces.last?.exposed == [])
     }
 
     // MARK: Screen bounds
@@ -104,6 +123,8 @@ struct SurfaceComputerTests {
         #expect(surfaces.first?.exposed == [0...390])
         #expect(surfaces.first?.originX == -200)
         #expect(surfaces.first?.width == 600)
+        // The part that is off the screen is still edge, and what lies on it stays lying on it.
+        #expect(surfaces.first?.ledge == -190...390)
     }
 
     @Test func aWindowSpanningTwoScreensGivesEachItsShare() {
@@ -144,6 +165,7 @@ struct SurfaceComputerTests {
     @Test func widgetsKeepSnowFurtherFromTheirRounderCorners() {
         let widget = window(1, x: 8, y: 218, w: 180, h: 180, kind: .widget)
         #expect(windowSurfaces([widget]).first?.exposed == [28...168])
+        #expect(windowSurfaces([widget]).first?.ledge == 28...168)
     }
 
     // MARK: Coordinate conversion
@@ -156,6 +178,21 @@ struct SurfaceComputerTests {
 
         // 250 down from the global top is 756 up from this screen's bottom edge (50 + 956 - 250).
         #expect(scene == Surface(owner: .window(1), y: 756, originX: 80, width: 600, exposed: [90...670]))
+    }
+
+    @Test func theLedgeIsConvertedAlongWithTheRest() {
+        let display = CGRect(x: 1920, y: 50, width: 1470, height: 956)
+        let surface = Surface(owner: .window(1), y: 250, originX: 2000, width: 600, exposed: [], ledge: 2010...2590)
+
+        let scene = surface.inScene(of: display)
+
+        #expect(scene.ledge == 90...670)
+        #expect(scene.support == 90...670)
+    }
+
+    @Test func anEdgeWithNoLedgeGivenIsAllLedge() {
+        let dock = Surface(owner: .dock, y: 80, originX: 300, width: 500, exposed: [300...800])
+        #expect(dock.support == 300...800)
     }
 
     @Test func theGroundSitsAtTheBottomOfTheScene() {

@@ -90,15 +90,22 @@ public struct PlacedCharacter: Codable, Equatable, Sendable, Identifiable {
     public var y: Double
     /// Which of the available looks it has.
     public var variant: Int
+    /// How big it is next to the standard size. Absent for one of the standard size, which is
+    /// also how every character saved before sizes existed reads.
+    public var scale: Double?
 
-    public init(id: String = UUID().uuidString, x: Double, y: Double, variant: Int) {
+    public init(id: String = UUID().uuidString, x: Double, y: Double, variant: Int, scale: Double? = nil) {
         self.id = id
         self.x = x
         self.y = y
         self.variant = variant
+        self.scale = scale
     }
 
     public var origin: CGPoint { CGPoint(x: x, y: y) }
+
+    /// Its size next to the standard one: 1 unless it was made bigger or smaller.
+    public var relativeSize: CGFloat { CGFloat(scale ?? 1) }
 
     /// Keeps a character on a screen. If the screen it was on is gone, or it was dragged almost
     /// off the edge, it is brought back into view on the nearest screen.

@@ -13,6 +13,8 @@
 "status.sakura.light" = "بضع بتلات تتساقط";
 "status.fireflies" = "اليراعات تتلألأ";
 "status.fireflies.light" = "بضع يراعات تتلألأ";
+"status.meteors" = "الشهب تتساقط";
+"status.meteors.light" = "بضعة شهب تتساقط";
 "status.reason.battery" = "%@: على البطارية";
 "status.reason.lowPower" = "%@: نمط الطاقة المنخفضة";
 "status.paused.battery" = "متوقف مؤقتًا: على البطارية";
@@ -25,6 +27,9 @@
 "menu.intensity" = "الشدة";
 "menu.wind" = "الرياح";
 "menu.rainbow" = "قوس قزح بعد المطر";
+"menu.lightning" = "برق مع المطر";
+"menu.pointerPlay" = "الطقس يتفاعل مع المؤشر";
+"menu.pointerPlay.tip" = "تتطاير الأوراق والبتلات عند مرور المؤشر، وتتجمع اليراعات حيث يستقر.";
 "menu.wallpaper" = "تغيير خلفية الشاشة مع الطقس";
 "menu.wallpaper.tip" = "يعرض خلفية مرسومة تناسب الطقس. تعود خلفيتك الأصلية عند إيقاف هذا الخيار.";
 "menu.pauseOnBattery" = "إيقاف مؤقت عند استخدام البطارية";
@@ -40,6 +45,7 @@
 "effect.leaves" = "أوراق الخريف";
 "effect.sakura" = "أزهار الكرز";
 "effect.fireflies" = "يراعات";
+"effect.meteors" = "شهب";
 
 /* إضافات الشتاء */
 "winter.snowballs" = "رمي كرات الثلج عند النقر";
@@ -47,9 +53,27 @@
 "winter.sendPlough" = "إرسال كاسحة الثلوج الآن";
 "winter.sleigh" = "مرور الزلاجة في السماء";
 "winter.sendSleigh" = "إرسال الزلاجة الآن";
-"winter.addSnowman" = "إضافة رجل ثلج";
+"winter.buildSnowman" = "بناء رجل ثلج";
+"winter.rollSnowball" = "دحرجة كرة ثلج";
+"winter.rollSnowball.tip" = "اسحب كرة الثلج على الثلج فتكبر. ضع ثلاث كرات فوق بعضها، الأكبر في الأسفل، فتصبح رجل ثلج.";
+"winter.sweep" = "دحرجة كرات الثلج بالمؤشر";
+"winter.sweep.tip" = "مرّر المؤشر عبر الثلج المتراكم فيتكوّر إلى كرة ثلج تواصل التدحرج بعد أن تتركها. التقط كرة وأفلتها أثناء تحريك يدك لترميها. إذا أسقطتها أو رميتها تتفتّت حيث تقع وتعود ثلجًا يتساقط.";
 "winter.removeSnowmen" = "إزالة جميع رجال الثلج";
 "snowman.remove" = "إزالة رجل الثلج";
+"snowball.remove" = "إزالة كرة الثلج";
+"winter.throwSnowball" = "رمي كرة ثلج";
+"winter.throwSnowball.tip" = "تطير كرة ثلج وتتفتّت إلى ثلج متناثر حيث تقع. وإذا أصابت رجل ثلج جعلته يتمايل.";
+"winter.snowballFlurry" = "وابل من كرات الثلج";
+"shortcut.toggleWeather" = "تشغيل الطقس أو إيقافه";
+"shortcut.keys.controlOption" = "التحكم + الاختيار";
+"shortcut.keys.controlOptionShift" = "التحكم + الاختيار + العالي";
+"shortcut.keys.controlOptionCommand" = "التحكم + الاختيار + الأوامر";
+"settings.section.shortcuts" = "اختصارات لوحة المفاتيح";
+"settings.shortcuts.use" = "استخدام اختصارات لوحة المفاتيح";
+"settings.shortcuts.use.note" = "تعمل أيًّا كان التطبيق الظاهر في المقدّمة. وتذهب كرات الثلج ورجال الثلج إلى حيث يكون المؤشر.";
+"settings.shortcuts.keys" = "المفاتيح التي تُضغط مع الحرف";
+"settings.shortcuts.note" = "يُبلغ macOS تطبيق Snowdrift عند الضغط على أحد هذه الاختصارات، ولا يُبلغه بأي شيء آخر تكتبه. جميعها ما عدا الأول والثاني تعمل أثناء تساقط الثلج فقط. وإذا تعارض أحدها مع تطبيق آخر فاختر مفاتيح أخرى أو أوقفها.";
+"settings.shortcuts.refused" = "لم يسمح macOS لتطبيق Snowdrift باستخدام %@. ربما يستخدمه تطبيق آخر.";
 
 /* نافذة الإعدادات */
 "settings.title" = "إعدادات Snowdrift";
@@ -63,7 +87,7 @@
 "settings.section.screens" = "الشاشات";
 "settings.screens.note" = "اختر الشاشات التي يظهر عليها الطقس.";
 "settings.section.winter" = "إضافات الشتاء";
-"settings.winter.note" = "تعمل هذه أثناء تساقط الثلج.";
+"settings.winter.note" = "تعمل هذه أثناء تساقط الثلج. اسحب رجل الثلج لتحريكه: أفلته فوق نافذة فيقف عليها ويتحرك معها. انقر عليه ليلوّح لك، وانقر بالزر الأيمن لإزالته. وإذا أصابته كرة ثلج كبيرة بقوة كافية انقلب وتفكّك إلى كرات يمكنك رصّها من جديد.";
 "settings.section.rain" = "المطر";
 "settings.section.wallpaper" = "خلفية الشاشة";
 "settings.wallpaper.note" = "يعرض خلفية مرسومة تناسب الطقس. تعود خلفيتك الأصلية عند إيقاف هذا الخيار.";
@@ -84,3 +108,42 @@
 "language.system" = "لغة النظام";
 "language.english" = "English";
 "language.arabic" = "العربية";
+
+/* الإصدار الثاني: البَرَد */
+"effect.hail" = "بَرَد";
+"status.hail" = "البَرَد يتساقط";
+"status.hail.light" = "بَرَد خفيف يتساقط";
+
+/* الإصدار الثاني: المشاهد، والطقس الذي يتغيّر من تلقاء نفسه */
+"menu.scenes" = "المشاهد";
+"settings.scene" = "المشهد";
+"settings.scene.custom" = "مخصّص";
+"shortcut.nextScene" = "المشهد التالي";
+"scene.gentleSnowfall" = "ثلج هادئ";
+"scene.blizzard" = "عاصفة ثلجية";
+"scene.lightShower" = "زخّة خفيفة";
+"scene.thunderstorm" = "عاصفة رعدية";
+"scene.hailstorm" = "عاصفة بَرَد";
+"scene.autumnBreeze" = "نسيم الخريف";
+"scene.blossomDrift" = "تطاير الأزهار";
+"scene.summerNight" = "ليلة صيف";
+"scene.starryNight" = "ليلة مرصّعة بالنجوم";
+"menu.rhythm" = "طقس تلقائي";
+"rhythm.off" = "متوقف";
+"rhythm.seasons" = "اتباع الفصول";
+"rhythm.everyQuarterHour" = "مشهد جديد كل ربع ساعة";
+"rhythm.everyHour" = "مشهد جديد كل ساعة";
+"settings.rhythm.note" = "الطقس التلقائي يغيّر المشهد من تلقاء نفسه. اتباع الفصول يعتمد على ساعة هذا الـ Mac وتقويمه وعلى المنطقة المختارة في إعدادات النظام. ليس توقّعًا للطقس، ولا يُبحث عن أي شيء على الإنترنت.";
+
+/* الإصدار الثاني: هبّات الرياح، وإزالة الثلج */
+"menu.gusts" = "هبّات رياح";
+"menu.gusts.tip" = "بين حين وآخر تشتدّ الرياح لبضع ثوانٍ ثم تهدأ. وأثناء هبوبها يتطاير الثلج غير المتماسك عن أعالي النوافذ وترتفع الأوراق من أماكنها.";
+"winter.clearSnow" = "إزالة الثلج";
+"winter.clearSnow.tip" = "يذيب الثلج المتراكم. يبقى رجال الثلج وكرات الثلج والبطاريق.";
+
+/* الإصدار الثاني: البطاريق */
+"winter.addPenguin" = "إضافة بطريق";
+"winter.addPenguin.tip" = "ينزل بطريق ويتمشّى متمايلًا فوق النوافذ وشريط الأيقونات وأسفل الشاشة. اسحبه لتحريكه، وانقر عليه ليرفرف بجناحيه، وانقر بالزر الأيمن لإزالته.";
+"winter.removePenguins" = "إزالة جميع البطاريق";
+"penguin.remove" = "إزالة هذا البطريق";
+"settings.penguin.note" = "يتمشّى البطريق متمايلًا فوق النوافذ وشريط الأيقونات وأسفل الشاشة. اسحبه لتحريكه، وانقر عليه ليرفرف بجناحيه، وانقر بالزر الأيمن لإزالته. وإذا هززت نافذته بقوة انزلق على بطنه مبتعدًا. وكرة الثلج تطرحه أرضًا.";

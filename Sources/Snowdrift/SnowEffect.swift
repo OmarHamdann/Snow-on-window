@@ -31,6 +31,22 @@ final class SnowEffect: EffectEngine, WinterExtras {
     private var ploughLayerGone: CGFloat = 0
     private var lastPloughTime: CGFloat = -1000
     var ploughsAutomatically = true
+    var options = EffectOptions() {
+        didSet { if options.gusts != oldValue.gusts { applyWind() } }
+    }
+
+    /// A snowman being put together: the plan, and the layers showing its three snowballs.
+    private struct Building {
+        var plan: SnowmanBuild
+        /// The edge it is being built on: the bottom of the screen, or the Dock.
+        var owner: Surface.Owner
+        var variant: Int
+        var balls: [CALayer]
+    }
+    private var buildings: [Building] = []
+    private let snowballMarks = Artwork.snowballMarks()
+    var onSnowmanBuilt: ((CGPoint, Int) -> Void)?
+    var onSnowballStrike: ((CGPoint, CGVector, CGFloat) -> Void)?
     /// Which slots currently hold a snowball, which is drawn with a different picture.
     private var dotIsSnowball: [Bool]
 
@@ -47,12 +63,16 @@ final class SnowEffect: EffectEngine, WinterExtras {
         let rim: CAShapeLayer
         /// Where the pile was last placed; kept here so an unchanged pile is not re-sent to the compositor.
         var position = CGPoint(x: CGFloat.infinity, y: CGFloat.infinity)
+        /// How far the snow was last drawn slid along its edge.
+        var slide: CGFloat = 0
         var revision = -1
         var disturbance = -1
         var lastBuild: CGFloat = -1
     }
 
     private var pileShapes: [Surface.Owner: PileShape] = [:]
+    /// Where the top edge of each window being moved right now really is, frame by frame.
+    private var followed: [Surface.Owner: CGPoint] = [:]
 
     /// Keeps the simulation in step with the layer's clock, so pausing the layer pauses the snow exactly.
     private let clock: LayerClock
@@ -104,6 +124,15 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     @discardableResult
+    func clearSnow() -> Bool {
+        guard simulation.totalPileArea > 1 else { return false }
+        catchUp()
+        simulation.thawSettled()
+        sync()
+        return true
+    }
+
+    @discardableResult
     func sendSnowplough() -> Bool {
         let sent = simulation.sendPlough()
         if sent {
@@ -111,6 +140,200 @@ final class SnowEffect: EffectEngine, WinterExtras {
             syncExtras()
         }
         return sent
+    }
+
+    func gatherSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>) -> CGFloat {
+        // The pile is redrawn at the next wake-up, a thirtieth of a second away at most.
+        simulation.scoop(from: owner, stretch: stretch)
+    }
+
+    func snowDepth(on owner: Surface.Owner, at x: CGFloat) -> CGFloat {
+        guard let state = simulation.piles[owner] else { return 0 }
+        return state.pile.height(atLocalX: x - state.surface.originX)
+    }
+
+    func puff(at point: CGPoint) {
+        _ = clock.lag(behind: simulation.time)
+        withoutAnimation { addSplat(at: point) }
+    }
+
+    func scatterSnow(ofBallWithRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool) {
+        // It breaks now, not at the last wake-up.
+        catchUp()
+        var chance = SystemRandomNumberGenerator()
+        let pieces = SnowballBurst.pieces(radius: radius, velocity: velocity, onAnEdge: onAnEdge, using: &chance)
+        // Everything the ball was made of comes back out of it.
+        simulation.scatter(area: SnowballBurst.snow(inBallOfRadius: radius), at: point, pieces: pieces, mark: false)
+        sync()
+        // A bigger ball leaves a bigger mark.
+        withoutAnimation { addSplat(at: point, size: min(max(radius * 3.6, 36), 110)) }
+    }
+
+    func kickUpSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat) {
+        catchUp()
+        guard simulation.kickUp(from: owner, stretch: stretch, share: share, speed: speed) > 0 else { return }
+        sync()
+    }
+
+    // MARK: - Building a snowman
+
+    /// Room a snowman needs to be built, in points along an edge.
+    private static let buildingRoom: CGFloat = 170
+
+    /// How far apart snowmen are built, in points, when there is room to choose.
+    private static let buildingGap: CGFloat = 84
+
+    @discardableResult
+    func buildSnowman(variant: Int, near x: CGFloat?, avoiding taken: [CGFloat]) -> Bool {
+        // Along the bottom of the screen: on the bare ground, or on top of the Dock where the Dock
+        // takes up most of it.
+        var places: [(surface: Surface, stretch: ClosedRange<CGFloat>)] = []
+        for surface in simulation.surfaces where surface.owner == .ground || surface.owner == .dock {
+            for stretch in surface.exposed where stretch.upperBound - stretch.lowerBound >= Self.buildingRoom {
+                places.append((surface, stretch))
+            }
+        }
+        // The snowballs keep to the stretch, so on the Dock they never roll off its end.
+        let edge: CGFloat = 16
+        let margin = Self.buildingRoom / 2 - 10
+        // Not where one stands already, nor where one is being built.
+        let occupied = taken + buildings.map(\.plan.site.x)
+
+        var chosen: (surface: Surface, stretch: ClosedRange<CGFloat>, x: CGFloat)?
+        if let x {
+            // As near to where it was asked for as there is room, stepping aside from other snowmen.
+            var best: CGFloat = .infinity
+            for step in 0...8 {
+                for side: CGFloat in step == 0 ? [1] : [1, -1] {
+                    let wanted = x + side * CGFloat(step) * Self.buildingGap
+                    for place in places {
+                        let spot = min(max(wanted, place.stretch.lowerBound + margin), place.stretch.upperBound - margin)
+                        guard !occupied.contains(where: { abs($0 - spot) < Self.buildingGap - 4 }) else { continue }
+                        let distance = abs(spot - x)
+                        if distance < best {
+                            best = distance
+                            chosen = (place.surface, place.stretch, spot)
+                        }
+                    }
+                }
+                // Stepping further away can only find places further away.
+                if chosen != nil { break }
+            }
+        }
+        if chosen == nil {
+            // Anywhere: wider stretches are likelier to be picked.
+            let total = places.reduce(0) { $0 + ($1.stretch.upperBound - $1.stretch.lowerBound) }
+            guard total > 0 else { return false }
+            var pick = CGFloat.random(in: 0..<total)
+            guard let place = places.first(where: { candidate in
+                pick -= candidate.stretch.upperBound - candidate.stretch.lowerBound
+                return pick < 0
+            }) ?? places.last else { return false }
+            // A few tries at a spot clear of the others; failing that, it shares.
+            var spot = CGFloat.random(in: (place.stretch.lowerBound + margin)...(place.stretch.upperBound - margin))
+            for _ in 0..<12 where occupied.contains(where: { abs($0 - spot) < Self.buildingGap - 4 }) {
+                spot = .random(in: (place.stretch.lowerBound + margin)...(place.stretch.upperBound - margin))
+            }
+            chosen = (place.surface, place.stretch, spot)
+        }
+        guard let place = chosen else { return false }
+        let site = CGPoint(x: place.x, y: place.surface.y)
+
+        _ = clock.lag(behind: simulation.time)
+        let plan = SnowmanBuild(
+            site: site, startTime: simulation.time,
+            within: (place.stretch.lowerBound + edge)...(place.stretch.upperBound - edge),
+            startsFromLeft: Bool.random()
+        )
+        var balls: [CALayer] = []
+        withoutAnimation {
+            for index in plan.balls.indices { balls.append(makeRollingBall(index, of: plan)) }
+        }
+        buildings.append(Building(plan: plan, owner: place.surface.owner, variant: variant, balls: balls))
+        return true
+    }
+
+    /// One snowball of a snowman in the making, with its whole roll and hop handed to the system.
+    private func makeRollingBall(_ index: Int, of plan: SnowmanBuild) -> CALayer {
+        let ball = plan.balls[index]
+        let side = ball.finalRadius * 2 * (24.0 / 22.0)   // The picture has a little clear space around the ball.
+        let holder = CALayer()
+        holder.actions = CALayer.noImplicitAnimations
+        holder.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        holder.contents = snowballImage
+        holder.opacity = 0
+        // The flecks turn; the light on the ball does not.
+        let marks = CALayer()
+        marks.actions = CALayer.noImplicitAnimations
+        marks.frame = holder.bounds
+        marks.contents = snowballMarks
+        holder.addSublayer(marks)
+
+        let duration = ball.settledAt - ball.rollStart
+        let samples = max(2, Int((duration * 30).rounded(.up)))
+        var places: [NSValue] = []
+        var sizes: [NSNumber] = []
+        var turns: [NSNumber] = []
+        for sample in 0...samples {
+            let state = plan.state(of: index, at: ball.rollStart + duration * CGFloat(sample) / CGFloat(samples))
+            places.append(NSValue(point: state.center))
+            sizes.append(NSNumber(value: Double(state.radius / ball.finalRadius)))
+            turns.append(NSNumber(value: Double(state.angle)))
+        }
+        let first = plan.state(of: index, at: ball.rollStart)
+        holder.position = first.center
+
+        let travel = CAKeyframeAnimation(keyPath: "position")
+        travel.values = places
+        let growth = CAKeyframeAnimation(keyPath: "transform.scale")
+        growth.values = sizes
+        let appear = CAKeyframeAnimation(keyPath: "opacity")
+        appear.values = [0, 1, 1]
+        appear.keyTimes = [0, 0.06, 1]
+        let whole = CAAnimationGroup()
+        whole.animations = [travel, growth, appear]
+        whole.duration = Double(duration)
+        whole.beginTime = clock.layerTime(for: ball.rollStart)
+        whole.fillMode = .forwards
+        whole.isRemovedOnCompletion = false
+        whole.preferredFrameRateRange = frameRateRange
+        holder.add(whole, forKey: "roll")
+
+        let spin = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        spin.values = turns
+        spin.duration = Double(duration)
+        spin.beginTime = whole.beginTime
+        spin.fillMode = .forwards
+        spin.isRemovedOnCompletion = false
+        spin.preferredFrameRateRange = frameRateRange
+        marks.add(spin, forKey: "spin")
+
+        extrasLayer.addSublayer(holder)
+        return holder
+    }
+
+    /// Moves the snowmen being built along: rolling balls gather the snow under them, and a finished
+    /// one is handed over to stand on the desktop.
+    private func advanceBuildings() {
+        guard !buildings.isEmpty else { return }
+        var finished: [Building] = []
+        for building in buildings {
+            for stretch in building.plan.rollingStretches(at: simulation.time) {
+                simulation.scoop(from: building.owner, stretch: stretch)
+            }
+            if simulation.time >= building.plan.finishTime { finished.append(building) }
+        }
+        guard !finished.isEmpty else { return }
+        buildings.removeAll { $0.plan.finishTime <= simulation.time }
+        withoutAnimation {
+            for building in finished {
+                building.balls.forEach { $0.removeFromSuperlayer() }
+                // A puff of snow as it is patted into shape.
+                let site = building.plan.site
+                addSplat(at: CGPoint(x: site.x, y: site.y + 58))
+            }
+        }
+        for building in finished { onSnowmanBuilt?(building.plan.site, building.variant) }
     }
 
     /// The Dock is cleared when the snow on it is this deep, but not more often than every so many seconds.
@@ -130,11 +353,16 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     var wind: Double = 0.1 {
-        didSet {
-            simulation.setWind(CGFloat(wind) * Self.fullWind)
-            // Flakes already in the air were given a new course; hand the system their new paths.
-            sync()
-        }
+        didSet { applyWind() }
+    }
+
+    /// Hands the simulation the steady wind and, if the wind is gusty, how hard its squalls blow:
+    /// harder the windier it is, and enough to notice even when it is calm.
+    private func applyWind() {
+        let squall = options.gusts ? Self.fullWind * CGFloat(0.55 + 0.6 * abs(wind)) : 0
+        simulation.setWind(CGFloat(wind) * Self.fullWind, squall: squall)
+        // Flakes already in the air were given a new course; hand the system their new paths.
+        sync()
     }
 
     let updatesPerSecond = 30
@@ -166,30 +394,55 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     func surfacesDidChange(_ surfaces: [Surface], velocities: [Surface.Owner: CGVector]) {
+        // Where the windows are is true of this moment, not of the last wake-up. How hard a window
+        // was jerked is worked out from when its readings came, so the simulation is brought up
+        // to the present before it is told.
+        catchUp()
         simulation.setSurfaces(surfaces, velocities: velocities)
         // Snow knocked off a pile should be seen falling at once, not at the next wake-up.
         sync()
     }
 
-    func advance() {
+    func follow(_ owner: Surface.Owner, to origin: CGPoint?) {
+        guard followed[owner] != origin else { return }
+        followed[owner] = origin
+        guard var shape = pileShapes[owner], let state = simulation.piles[owner] else { return }
+        let position = origin ?? CGPoint(x: state.surface.originX, y: state.surface.y)
+        guard shape.position != position else { return }
+        // The container animates nothing by itself, so this is one plain change per frame.
+        shape.container.position = position
+        shape.position = position
+        pileShapes[owner] = shape
+    }
+
+    /// Steps the simulation up to the present.
+    /// - Returns: False if it is too far out of step with the clock for that, and has been left as it is.
+    @discardableResult
+    private func catchUp() -> Bool {
         var behind = clock.lag(behind: simulation.time)
-        if behind > 1 || behind < -0.1 {
+        guard behind <= 1, behind >= -0.1 else { return false }
+        while behind > 0.0005 {
+            let step = min(behind, 0.05)
+            simulation.step(deltaTime: CGFloat(step))
+            behind -= step
+        }
+        return true
+    }
+
+    func advance() {
+        guard catchUp() else {
             // The app was held up for a long moment. Carry on from here rather than racing to catch up,
             // and give every particle its path again so layers and simulation agree.
             clock.realign(to: simulation.time)
             restartPaths()
             return
         }
-        while behind > 0.0005 {
-            let step = min(behind, 0.05)
-            simulation.step(deltaTime: CGFloat(step))
-            behind -= step
-        }
         if ploughsAutomatically, simulation.plough == nil,
            simulation.time - lastPloughTime > Self.ploughRestTime,
            simulation.fullness(of: .dock) > Self.ploughWhenFullness {
             sendSnowplough()
         }
+        advanceBuildings()
         sync()
         syncExtras()
     }
@@ -206,6 +459,9 @@ final class SnowEffect: EffectEngine, WinterExtras {
             splats.removeAll()
             ploughLayer?.removeFromSuperlayer()
             ploughLayer = nil
+            // A snowman only half built when the snow is cleared is abandoned.
+            buildings.forEach { $0.balls.forEach { $0.removeFromSuperlayer() } }
+            buildings.removeAll()
         }
     }
 
@@ -218,6 +474,36 @@ final class SnowEffect: EffectEngine, WinterExtras {
         let area = Int(simulation.totalPileArea)
         return "particles=\(simulation.liveCount) flakes=\(simulation.flakeCount)/\(simulation.targetFlakeCount) "
             + "surfaces=\(simulation.surfaces.count) piles=\(simulation.piles.count) pileArea=\(area)"
+            + (simulation.configuration.squall > 0 ? " gust=\(Int(simulation.squallNow))" : "")
+            + (simulation.isThawing ? " thawing" : "")
+            + (buildings.isEmpty ? "" : " building=\(buildings.count)")
+    }
+
+    func debugLayDown(depth: CGFloat) {
+        simulation.layDown(depth: depth)
+        sync()
+    }
+
+    func debugLines() -> [String] {
+        simulation.piles.map { owner, state in
+            let surface = state.surface
+            let showing = surface.exposed.map { "\(Int($0.lowerBound))...\(Int($0.upperBound))" }.joined(separator: " ")
+            return "pile \(owner): x=\(Int(surface.originX)) y=\(Int(surface.y)) width=\(Int(surface.width)) "
+                + "showing=[\(showing)] area=\(Int(state.pile.totalArea)) visible=\(Int(state.visibleArea))"
+                + (state.isInMotion ? " moving" : "")
+        }.sorted()
+    }
+
+    func debugWatch(_ owner: Surface.Owner) -> String? {
+        guard let state = simulation.piles[owner], let shape = pileShapes[owner] else { return nil }
+        let drawn = (shape.container.presentation() ?? shape.container).position
+        var clumps = 0
+        for particle in simulation.particles where particle.isAlive && particle.kind == .clump { clumps += 1 }
+        return String(
+            format: "x=%.1f y=%.1f edgeX=%.1f edgeY=%.1f area=%.0f visible=%.0f clumps=%d slipping=%d",
+            Double(drawn.x), Double(drawn.y), Double(state.surface.originX), Double(state.surface.y),
+            Double(state.pile.totalArea), Double(state.visibleArea), clumps, state.load.isSlipping ? 1 : 0
+        )
     }
 
     var debugDeviation: CGFloat {
@@ -259,6 +545,22 @@ final class SnowEffect: EffectEngine, WinterExtras {
             let shown = splat.layer.presentation() ?? splat.layer
             context.setAlpha(CGFloat(shown.opacity))
             context.draw(splatImage, in: CGRect(x: shown.position.x - 23, y: shown.position.y - 23, width: 46, height: 46))
+        }
+        for building in buildings {
+            for ball in building.balls {
+                guard let snowballImage, let shown = ball.presentation(), shown.opacity > 0.01 else { continue }
+                let side = shown.bounds.width * abs(shown.affineTransform().a)
+                let box = CGRect(x: -side / 2, y: -side / 2, width: side, height: side)
+                context.saveGState()
+                context.setAlpha(CGFloat(shown.opacity))
+                context.translateBy(x: shown.position.x, y: shown.position.y)
+                context.draw(snowballImage, in: box)
+                if let snowballMarks, let marks = ball.sublayers?.first?.presentation() {
+                    context.concatenate(marks.affineTransform())
+                    context.draw(snowballMarks, in: box)
+                }
+                context.restoreGState()
+            }
         }
         if let ploughLayer, let ploughImage {
             let shown = ploughLayer.presentation() ?? ploughLayer
@@ -373,6 +675,12 @@ final class SnowEffect: EffectEngine, WinterExtras {
 
     /// Shows what snowballs and the snowplough have been up to since the last look.
     private func syncExtras() {
+        // Whatever a thrown snowball came down on is told last, once the layers are in order:
+        // being hit may well send more snow flying.
+        let strikes = simulation.drainStrikes()
+        defer {
+            for strike in strikes { onSnowballStrike?(strike.point, strike.velocity, strike.radius) }
+        }
         let impacts = simulation.drainImpacts()
         let expired = splats.contains { $0.gone <= simulation.time }
         let ploughChanged = (simulation.plough?.id ?? shownPloughRun) != shownPloughRun
@@ -394,11 +702,11 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     /// A white mark where a snowball burst, which spreads quickly and then fades.
-    private func addSplat(at point: CGPoint) {
+    private func addSplat(at point: CGPoint, size: CGFloat = 46) {
         let splat = CALayer()
         splat.actions = CALayer.noImplicitAnimations
         splat.contents = splatImage
-        splat.bounds = CGRect(x: 0, y: 0, width: 46, height: 46)
+        splat.bounds = CGRect(x: 0, y: 0, width: size, height: size)
         splat.position = point
         splat.opacity = 0
         splat.setAffineTransform(CGAffineTransform(rotationAngle: .random(in: 0...(2 * .pi))))
@@ -518,8 +826,9 @@ final class SnowEffect: EffectEngine, WinterExtras {
         if pileShapes.count != simulation.piles.count { return true }
         for (owner, state) in simulation.piles {
             guard let shape = pileShapes[owner] else { return true }
-            let position = CGPoint(x: state.surface.originX, y: state.surface.y)
+            let position = followed[owner] ?? CGPoint(x: state.surface.originX, y: state.surface.y)
             if shape.position != position || shape.disturbance != state.disturbance { return true }
+            if shape.slide != state.offset { return true }
             if shape.revision != state.revision, simulation.time - shape.lastBuild >= Self.pileInterval { return true }
         }
         return false
@@ -533,11 +842,19 @@ final class SnowEffect: EffectEngine, WinterExtras {
 
         for (owner, state) in simulation.piles {
             var shape = pileShapes[owner] ?? makePileShape()
-            // A pile follows its window at once; only its outline waits for the next redraw.
-            let position = CGPoint(x: state.surface.originX, y: state.surface.y)
+            // A pile follows its window at once; only its outline waits for the next redraw. While
+            // the window is being moved it is where the window is in this frame, which is further
+            // on than where the window was last read to be.
+            let position = followed[owner] ?? CGPoint(x: state.surface.originX, y: state.surface.y)
             if shape.position != position {
                 shape.container.position = position
                 shape.position = position
+            }
+            // Snow sliding along its edge moves smoothly, not a column at a time.
+            if shape.slide != state.offset {
+                shape.snow.position = CGPoint(x: state.offset, y: 0)
+                shape.rim.position = CGPoint(x: state.offset, y: Self.rimLift)
+                shape.slide = state.offset
             }
 
             let disturbed = shape.disturbance != state.disturbance
@@ -554,6 +871,9 @@ final class SnowEffect: EffectEngine, WinterExtras {
         }
     }
 
+    /// How far the rim peeks out above the snow, in points.
+    private static let rimLift: CGFloat = 1.25
+
     /// A pile is two filled shapes sharing one outline: white snow, and a cool rim peeking out above it.
     /// The rim keeps the snow readable where it sits against a white window.
     private func makePileShape() -> PileShape {
@@ -568,7 +888,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
         }
 
         let rim = filledShape(NSColor(srgbRed: 0.72, green: 0.8, blue: 0.92, alpha: 0.9))
-        rim.position = CGPoint(x: 0, y: 1.25)
+        rim.position = CGPoint(x: 0, y: Self.rimLift)
         let snow = filledShape(NSColor(srgbRed: 0.985, green: 0.99, blue: 1, alpha: 0.97))
 
         let container = CALayer()

@@ -157,7 +157,12 @@ public struct SnowPile: Equatable, Sendable {
     /// Lets over-steep snow slide downhill and drop off open ends.
     ///
     /// Only columns inside `exposed` take part; each range is one unbroken stretch of edge.
-    public mutating func relax(exposed: [Range<Int>], passes: Int = 2) -> Relaxation {
+    ///
+    /// - Parameter open: The columns snow can lie on at all. An exposed stretch that stops short of
+    ///   either end of these stops where another window covers the edge, or where the screen ends.
+    ///   The snow carries on out of sight there, so nothing drops off: that end is a wall. Nil
+    ///   treats every end of every stretch as open.
+    public mutating func relax(exposed: [Range<Int>], open: Range<Int>? = nil, passes: Int = 2) -> Relaxation {
         var result = Relaxation()
         let width = configuration.columnWidth
         let maxStep = configuration.maxSlope * width
@@ -181,6 +186,13 @@ public struct SnowPile: Equatable, Sendable {
                     ? [(range.lowerBound, 0)]
                     : [(range.lowerBound, -1), (range.upperBound - 1, 1)]
                 for (index, direction) in ends {
+                    if let open {
+                        let atLeftEnd = index <= open.lowerBound
+                        let atRightEnd = index >= open.upperBound - 1
+                        if direction < 0, !atLeftEnd { continue }
+                        if direction > 0, !atRightEnd { continue }
+                        if direction == 0, !atLeftEnd, !atRightEnd { continue }
+                    }
                     let excess = heights[index] - edgeHeight
                     guard excess > 0.01 else { continue }
                     let amount = excess * 0.5
@@ -217,43 +229,166 @@ public struct SnowPile: Equatable, Sendable {
     public mutating func shed(fraction: CGFloat, in ranges: [Range<Int>]? = nil, clumpArea: CGFloat) -> [Clump] {
         let share = min(max(fraction, 0), 1)
         guard share > 0, clumpArea > 0 else { return [] }
-        let width = configuration.columnWidth
-
-        var clumps: [Clump] = []
-        var carried: CGFloat = 0
-        var last: (index: Int, height: CGFloat)?
-
+        var crumbler = Crumbler(columnWidth: configuration.columnWidth, clumpArea: clumpArea)
         for range in ranges ?? [heights.indices] {
             for index in range.clamped(to: heights.indices) where heights[index] > 0 {
                 let removed = heights[index] * share
                 let remaining = share >= 1 ? 0 : heights[index] - removed
                 heights[index] = remaining
-                carried += removed * width
-
-                // A tall column yields several clumps, stacked through the slab that was removed.
-                var emitted = 0
-                let expected = max(1, Int(carried / clumpArea))
-                while carried >= clumpArea {
-                    let level = (CGFloat(emitted) + 0.5) / CGFloat(expected)
-                    clumps.append(Clump(
-                        localX: (CGFloat(index) + 0.5) * width,
-                        height: remaining + removed * min(level, 1),
-                        area: clumpArea
-                    ))
-                    carried -= clumpArea
-                    emitted += 1
-                }
-                last = (index, remaining + removed * 0.5)
+                crumbler.take(removed, above: remaining, atColumn: index)
             }
         }
+        return crumbler.clumps()
+    }
 
-        if let last, carried > 0.01 {
-            if let final = clumps.indices.last, carried < clumpArea * 0.25 {
-                clumps[final].area += carried
+    /// How much snow stands higher than `depth` in `ranges`, in square points.
+    public func area(above depth: CGFloat, in ranges: [Range<Int>]) -> CGFloat {
+        var sum: CGFloat = 0
+        for range in ranges {
+            for index in range.clamped(to: heights.indices) where heights[index] > depth {
+                sum += heights[index] - depth
+            }
+        }
+        return sum * configuration.columnWidth
+    }
+
+    /// Takes a share of the snow standing higher than `depth` off the top of the pile, as a wind
+    /// that scours the crests does, and returns it as clumps of roughly `clumpArea` each. Snow
+    /// lower than `depth` is sheltered and stays.
+    public mutating func skim(
+        above depth: CGFloat, share: CGFloat, in ranges: [Range<Int>]? = nil, clumpArea: CGFloat
+    ) -> [Clump] {
+        let share = min(max(share, 0), 1)
+        guard share > 0, clumpArea > 0 else { return [] }
+        var crumbler = Crumbler(columnWidth: configuration.columnWidth, clumpArea: clumpArea)
+        for range in ranges ?? [heights.indices] {
+            for index in range.clamped(to: heights.indices) where heights[index] > depth {
+                let removed = (heights[index] - depth) * share
+                heights[index] -= removed
+                crumbler.take(removed, above: heights[index], atColumn: index)
+            }
+        }
+        return crumbler.clumps()
+    }
+
+    /// Lowers the snow everywhere by `depth` points, as a thaw does. What melts is gone.
+    /// - Returns: How much went, in square points.
+    @discardableResult
+    public mutating func melt(by depth: CGFloat) -> CGFloat {
+        guard depth > 0 else { return 0 }
+        var gone: CGFloat = 0
+        for index in heights.indices where heights[index] > 0 {
+            let lowered = max(heights[index] - depth, 0)
+            gone += heights[index] - lowered
+            heights[index] = lowered
+        }
+        return gone * configuration.columnWidth
+    }
+
+    /// Slides all the snow `columns` columns along the edge, as when the edge is jerked from under
+    /// it. Positive is towards higher columns.
+    ///
+    /// - Parameter ledge: The columns snow can lie on. Snow pushed beyond them has nothing under
+    ///   it and comes off. Nil is every column.
+    /// - Returns: The snow that came off, as clumps placed where it has got to, which is beyond
+    ///   the end it went over.
+    public mutating func shift(by columns: Int, keeping ledge: Range<Int>? = nil, clumpArea: CGFloat) -> [Clump] {
+        guard columns != 0, clumpArea > 0 else { return [] }
+        let kept = (ledge ?? heights.indices).clamped(to: heights.indices)
+
+        var shifted = [CGFloat](repeating: 0, count: heights.count)
+        var crumbler = Crumbler(columnWidth: configuration.columnWidth, clumpArea: clumpArea)
+        for index in heights.indices where heights[index] > 0 {
+            let target = index + columns
+            if kept.contains(target) {
+                shifted[target] += heights[index]
             } else {
-                clumps.append(Clump(localX: (CGFloat(last.index) + 0.5) * width, height: last.height, area: carried))
+                crumbler.take(heights[index], above: 0, atColumn: target)
             }
         }
-        return clumps
+        heights = shifted
+        return crumbler.clumps()
+    }
+
+    /// The same snow on an edge that has changed length, or whose left end has moved. Every column
+    /// of snow stays where it is on the screen, and what is left with no edge under it comes off.
+    ///
+    /// - Parameters:
+    ///   - width: The edge's new length.
+    ///   - columns: How many columns the snow moves relative to the edge's left end. Positive when
+    ///     that end moved left.
+    ///   - ledge: The stretch of the new edge snow can lie on, measured from its left end. Nil is all of it.
+    ///   - seed: The same seed as before keeps the same uneven top.
+    /// - Returns: The new pile, and the snow that came off as clumps placed relative to the new left end.
+    public func refitted(
+        toWidth width: CGFloat,
+        movedBy columns: Int,
+        keeping ledge: ClosedRange<CGFloat>? = nil,
+        seed: UInt64,
+        clumpArea: CGFloat
+    ) -> (pile: SnowPile, fallen: [Clump]) {
+        var pile = SnowPile(width: width, configuration: configuration, seed: seed)
+        let kept = ledge.map { pile.columnRange(forLocalRange: $0) } ?? pile.heights.indices
+
+        var crumbler = Crumbler(columnWidth: configuration.columnWidth, clumpArea: max(clumpArea, 0.01))
+        for index in heights.indices where heights[index] > 0 {
+            let target = index + columns
+            if kept.contains(target) {
+                pile.heights[target] += heights[index]
+            } else {
+                crumbler.take(heights[index], above: 0, atColumn: target)
+            }
+        }
+        return (pile, crumbler.clumps())
+    }
+}
+
+/// Breaks slabs of snow taken off a pile into clumps of roughly equal size.
+private struct Crumbler {
+    let columnWidth: CGFloat
+    let clumpArea: CGFloat
+    private var made: [SnowPile.Clump] = []
+    private var carried: CGFloat = 0
+    private var last: (column: Int, height: CGFloat)?
+
+    init(columnWidth: CGFloat, clumpArea: CGFloat) {
+        self.columnWidth = columnWidth
+        self.clumpArea = clumpArea
+    }
+
+    /// Takes a slab `removed` points thick that stood from `base` upward on one column. The column
+    /// may lie beyond either end of the pile, for snow that has been pushed off.
+    mutating func take(_ removed: CGFloat, above base: CGFloat, atColumn column: Int) {
+        carried += removed * columnWidth
+
+        // A tall column yields several clumps, stacked through the slab that was removed.
+        var emitted = 0
+        let expected = max(1, Int(carried / clumpArea))
+        while carried >= clumpArea {
+            let level = (CGFloat(emitted) + 0.5) / CGFloat(expected)
+            made.append(SnowPile.Clump(
+                localX: (CGFloat(column) + 0.5) * columnWidth,
+                height: base + removed * min(level, 1),
+                area: clumpArea
+            ))
+            carried -= clumpArea
+            emitted += 1
+        }
+        last = (column, base + removed * 0.5)
+    }
+
+    /// Everything taken so far, with what was left over added to the last clump or made into one more.
+    func clumps() -> [SnowPile.Clump] {
+        var result = made
+        if let last, carried > 0.01 {
+            if let final = result.indices.last, carried < clumpArea * 0.25 {
+                result[final].area += carried
+            } else {
+                result.append(SnowPile.Clump(
+                    localX: (CGFloat(last.column) + 0.5) * columnWidth, height: last.height, area: carried
+                ))
+            }
+        }
+        return result
     }
 }

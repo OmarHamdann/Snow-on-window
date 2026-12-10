@@ -181,6 +181,48 @@ enum Artwork {
         }
     }
 
+    // MARK: - Hail
+
+    /// A hailstone: a small ball of ice, lit from one side, with a cool rim that keeps it visible
+    /// over white windows.
+    static func hailstone() -> CGImage? {
+        draw(pixels: 48) { context in
+            context.setFillColor(color(0.40, 0.53, 0.72, 0.6))
+            context.fillEllipse(in: CGRect(x: -23, y: -23, width: 46, height: 46))
+            context.saveGState()
+            context.addEllipse(in: CGRect(x: -20.5, y: -20.5, width: 41, height: 41))
+            context.clip()
+            if let gradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color(1, 1, 1), color(0.94, 0.97, 1), color(0.70, 0.80, 0.93)] as CFArray,
+                locations: [0, 0.5, 1]
+            ) {
+                context.drawRadialGradient(
+                    gradient, startCenter: CGPoint(x: -6, y: 7), startRadius: 0,
+                    endCenter: .zero, endRadius: 22, options: [.drawsAfterEndLocation]
+                )
+            }
+            context.restoreGState()
+        }
+    }
+
+    /// A hailstone on its way down, too fast to see as more than a short white streak. The
+    /// leading end is the bright one.
+    static func hailStreak() -> CGImage? {
+        draw(width: 12, height: 48) { context in
+            let body = CGPath(roundedRect: CGRect(x: -5, y: -24, width: 10, height: 48), cornerWidth: 5, cornerHeight: 5, transform: nil)
+            context.addPath(body)
+            context.clip()
+            if let gradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color(1, 1, 1, 1), color(0.90, 0.95, 1, 0.75), color(0.84, 0.92, 1, 0)] as CFArray,
+                locations: [0, 0.3, 1]
+            ) {
+                context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: -24), end: CGPoint(x: 0, y: 24), options: [])
+            }
+        }
+    }
+
     // MARK: - Fireflies
 
     /// A warm yellow-green glow.
@@ -192,6 +234,81 @@ enum Artwork {
             radialGlow(context, radius: 32,
                        colors: [color(1, 1, 0.82), color(1, 0.98, 0.62, 0.9), color(1, 0.98, 0.62, 0)],
                        locations: [0, 0.14, 0.34])
+        }
+    }
+
+    // MARK: - Shooting stars
+
+    /// The size of the shooting-star picture, in points. It flies to the right; its head is `meteorHead` from the left.
+    static let meteorSize = CGSize(width: 200, height: 14)
+    static let meteorHead: CGFloat = 193
+
+    /// A shooting star: a bright head with a long tail thinning away behind it.
+    static func meteor() -> CGImage? {
+        drawPoints(width: meteorSize.width, height: meteorSize.height) { context in
+            let middle = meteorSize.height / 2
+            // The tail: a long thin wedge, bright at the head and fading to nothing.
+            let tail = CGMutablePath()
+            tail.move(to: CGPoint(x: 0, y: middle))
+            tail.addQuadCurve(to: CGPoint(x: meteorHead, y: middle + 2.6), control: CGPoint(x: meteorHead * 0.6, y: middle + 1.6))
+            tail.addLine(to: CGPoint(x: meteorHead, y: middle - 2.6))
+            tail.addQuadCurve(to: CGPoint(x: 0, y: middle), control: CGPoint(x: meteorHead * 0.6, y: middle - 1.6))
+            context.saveGState()
+            context.addPath(tail)
+            context.clip()
+            if let gradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color(0.62, 0.78, 1, 0), color(0.72, 0.86, 1, 0.35), color(1, 0.98, 0.9, 0.95)] as CFArray,
+                locations: [0, 0.55, 1]
+            ) {
+                context.drawLinearGradient(
+                    gradient, start: CGPoint(x: 0, y: middle), end: CGPoint(x: meteorHead, y: middle), options: []
+                )
+            }
+            context.restoreGState()
+
+            // The head: a white point in a soft halo.
+            context.translateBy(x: meteorHead, y: middle)
+            radialGlow(context, radius: 7,
+                       colors: [color(0.80, 0.90, 1, 0.75), color(0.70, 0.84, 1, 0.25), color(0.70, 0.84, 1, 0)],
+                       locations: [0, 0.5, 1])
+            radialGlow(context, radius: 7,
+                       colors: [color(1, 1, 1), color(1, 1, 0.94), color(1, 1, 0.94, 0)],
+                       locations: [0, 0.3, 0.62])
+        }
+    }
+
+    /// A spark thrown off where a shooting star lands: white-hot at the centre, gold at the edge.
+    static func spark() -> CGImage? {
+        draw(pixels: 48) { context in
+            radialGlow(context, radius: 24,
+                       colors: [color(1, 0.86, 0.50, 0.6), color(1, 0.78, 0.36, 0.2), color(1, 0.78, 0.36, 0)],
+                       locations: [0, 0.5, 1])
+            radialGlow(context, radius: 24,
+                       colors: [color(1, 1, 1), color(1, 0.98, 0.86, 0.95), color(1, 0.98, 0.86, 0)],
+                       locations: [0, 0.2, 0.46])
+        }
+    }
+
+    /// A far-off star: a point of light with four fine rays.
+    static func twinkle() -> CGImage? {
+        draw(pixels: 64) { context in
+            radialGlow(context, radius: 30,
+                       colors: [color(0.78, 0.88, 1, 0.5), color(0.78, 0.88, 1, 0.12), color(0.78, 0.88, 1, 0)],
+                       locations: [0, 0.4, 1])
+            context.setFillColor(color(1, 1, 1, 0.95))
+            for turn in 0..<2 {
+                context.saveGState()
+                context.rotate(by: CGFloat(turn) * .pi / 2)
+                let ray = CGMutablePath()
+                ray.move(to: CGPoint(x: -28, y: 0))
+                ray.addQuadCurve(to: CGPoint(x: 28, y: 0), control: CGPoint(x: 0, y: 5))
+                ray.addQuadCurve(to: CGPoint(x: -28, y: 0), control: CGPoint(x: 0, y: -5))
+                context.addPath(ray)
+                context.fillPath()
+                context.restoreGState()
+            }
+            radialGlow(context, radius: 9, colors: [color(1, 1, 1), color(1, 1, 1, 0)], locations: [0.3, 1])
         }
     }
 
@@ -332,6 +449,30 @@ enum Artwork {
         }
     }
 
+    /// Flecks and creases on a rolling snowball, drawn on their own so they can turn while the
+    /// light on the ball stays put. Fits over `snowball()`.
+    static func snowballMarks() -> CGImage? {
+        draw(pixels: 48) { context in
+            context.addPath(circle(0, 0, 21))
+            context.clip()
+            context.setStrokeColor(color(0.62, 0.73, 0.90, 0.75))
+            context.setLineCap(.round)
+            for (start, sweep, radius, width) in [
+                (0.3, 1.1, 14.0, 1.8), (2.4, 0.8, 17.0, 1.5), (4.3, 1.3, 9.0, 1.6), (5.6, 0.5, 18.0, 1.3),
+            ] as [(CGFloat, CGFloat, CGFloat, CGFloat)] {
+                context.setLineWidth(width)
+                context.addArc(center: .zero, radius: radius, startAngle: start, endAngle: start + sweep, clockwise: false)
+                context.strokePath()
+            }
+            context.setFillColor(color(0.58, 0.70, 0.88, 0.7))
+            for (x, y, radius) in [(-9.0, 5.0, 1.6), (8.0, -3.0, 1.9), (2.0, 12.0, 1.3), (-4.0, -12.0, 1.5), (13.0, 9.0, 1.2)]
+                as [(CGFloat, CGFloat, CGFloat)] {
+                context.addPath(circle(x, y, radius))
+            }
+            context.fillPath()
+        }
+    }
+
     /// The mark a snowball leaves where it bursts.
     static func splat() -> CGImage? {
         draw(pixels: 96) { context in
@@ -387,7 +528,23 @@ enum Artwork {
 
     /// A snowman: three snowballs, coal eyes, a carrot nose, stick arms, a scarf and a hat.
     /// Each variant has its own hat and scarf.
-    static func snowman(variant: Int) -> CGImage? {
+    /// Where the raised arm joins the body, in the picture's own points. The arm waves about this spot.
+    static let snowmanShoulder = CGPoint(x: 60, y: 62)
+
+    /// The raised arm alone, on a canvas the size of the whole snowman, so it lines up when laid behind
+    /// `snowman(variant:raisedArm: false)`.
+    static func snowmanArm() -> CGImage? {
+        drawPoints(width: snowmanSize.width, height: snowmanSize.height) { context in
+            let twig = color(0.45, 0.30, 0.18)
+            paint([
+                Shape(path: stroke([(61, 62), (78, 76)], width: 2.4), fill: twig),
+                Shape(path: stroke([(73, 72), (80, 68)], width: 1.8), fill: twig),
+            ], in: context, outline: 2)
+        }
+    }
+
+    /// - Parameter raisedArm: Leave the raised arm out, when it is drawn separately so it can wave.
+    static func snowman(variant: Int, raisedArm: Bool = true) -> CGImage? {
         drawPoints(width: snowmanSize.width, height: snowmanSize.height) { context in
             let snow = color(0.985, 0.99, 1)
             let shade = color(0.80, 0.87, 0.96)
@@ -404,12 +561,16 @@ enum Artwork {
             var shapes: [Shape] = [
                 Shape(path: stroke([(27, 62), (11, 74)], width: 2.4), fill: twig),      // left arm
                 Shape(path: stroke([(15, 71), (9, 66)], width: 1.8), fill: twig),
-                Shape(path: stroke([(61, 62), (78, 76)], width: 2.4), fill: twig),      // right arm, raised
-                Shape(path: stroke([(73, 72), (80, 68)], width: 1.8), fill: twig),
-                Shape(path: circle(44, 31, 25), fill: snow),                            // base
-                Shape(path: circle(44, 62, 18.5), fill: snow),                          // middle
-                Shape(path: circle(44, 87, 13.5), fill: snow),                          // head
             ]
+            if raisedArm {
+                shapes.append(Shape(path: stroke([(61, 62), (78, 76)], width: 2.4), fill: twig))  // right arm, raised
+                shapes.append(Shape(path: stroke([(73, 72), (80, 68)], width: 1.8), fill: twig))
+            }
+            shapes.append(Shape(path: circle(44, 31, 25), fill: snow))                  // base
+            shapes.append(Shape(path: circle(44, 62, 18.5), fill: snow))                // middle
+            shapes.append(Shape(path: circle(44, 87, 13.5), fill: snow))                // head
+            // Everything from here on lies over the balls, and is drawn again after they are shaded.
+            let underneath = shapes.count
 
             // Scarf: a band round the neck and a tail hanging down one side.
             shapes.append(Shape(path: roundedRect(30.5, 73, 27, 6.5, 3), fill: scarf))
@@ -454,7 +615,7 @@ enum Artwork {
                 context.restoreGState()
             }
             // The scarf and hat were shaded over where they overlap a ball; redraw them clean.
-            for shape in shapes.dropFirst(7) {
+            for shape in shapes.dropFirst(underneath) {
                 context.addPath(shape.path)
                 context.setFillColor(shape.fill)
                 context.fillPath()
@@ -473,6 +634,150 @@ enum Artwork {
             context.setFillColor(color(0.96, 0.52, 0.14))
             context.addPath(polygon([(44, 88.3), (44, 85.3), (56.5, 85.6)]))            // carrot
             context.fillPath()
+        }
+    }
+
+    // MARK: - Penguin
+
+    /// The size of a penguin picture, in points, and where its feet are in it.
+    static let penguinSize = CGSize(width: 46, height: 64)
+    static let penguinFeet = CGPoint(x: 23, y: 4)
+    /// Where each flipper joins the body, in the picture's own points. A flipper turns about this spot.
+    static let penguinShoulders = [CGPoint(x: 10, y: 33), CGPoint(x: 36.5, y: 33)]
+    static let penguinFlipperSize = CGSize(width: 11, height: 22)
+    static let penguinVariants = 4
+    private static let penguinCoat = color(0.15, 0.19, 0.28)
+
+    static let penguinShadowSize = CGSize(width: 36, height: 8)
+
+    /// The soft shadow a penguin stands on. Drawn on its own, so it stays on the ground whatever
+    /// the penguin does.
+    static func penguinShadow() -> CGImage? {
+        drawPoints(width: penguinShadowSize.width, height: penguinShadowSize.height) { context in
+            context.setFillColor(color(0.25, 0.32, 0.45, 0.22))
+            context.addPath(ellipse(18, 4, 34, 6))
+            context.fillPath()
+        }
+    }
+
+    /// A plump penguin, turned a little to the right, without its flippers: those are drawn on
+    /// their own so they can flap. Each variant is dressed differently for the cold.
+    static func penguin(variant: Int) -> CGImage? {
+        drawPoints(width: penguinSize.width, height: penguinSize.height) { context in
+            let front = color(0.99, 0.99, 0.975)
+            let orange = color(0.98, 0.62, 0.15)
+            let wool = [color(0.83, 0.18, 0.20), color(0.10, 0.58, 0.60), color(0.52, 0.32, 0.74)]
+
+            // Head and body are one outline: a penguin has no neck to speak of.
+            let outline = CGMutablePath()
+            outline.move(to: CGPoint(x: 23, y: 5))
+            outline.addCurve(to: CGPoint(x: 8, y: 24), control1: CGPoint(x: 12.5, y: 5), control2: CGPoint(x: 7.5, y: 13))
+            outline.addCurve(to: CGPoint(x: 13, y: 43), control1: CGPoint(x: 8.5, y: 32), control2: CGPoint(x: 12, y: 37))
+            outline.addCurve(to: CGPoint(x: 24, y: 55), control1: CGPoint(x: 13, y: 50.5), control2: CGPoint(x: 18, y: 55))
+            outline.addCurve(to: CGPoint(x: 35, y: 43), control1: CGPoint(x: 30, y: 55), control2: CGPoint(x: 35, y: 50.5))
+            outline.addCurve(to: CGPoint(x: 38.5, y: 24), control1: CGPoint(x: 36.5, y: 37), control2: CGPoint(x: 38.5, y: 31))
+            outline.addCurve(to: CGPoint(x: 23, y: 5), control1: CGPoint(x: 39, y: 13), control2: CGPoint(x: 34, y: 5))
+            outline.closeSubpath()
+
+            var figure = [
+                Shape(path: ellipse(16.5, 4.8, 11.5, 5.4), fill: orange),               // feet
+                Shape(path: ellipse(30, 4.8, 11.5, 5.4), fill: orange),
+                Shape(path: outline, fill: penguinCoat),
+            ]
+            if abs(variant) % penguinVariants == 3 {
+                // The earmuff on the far side of its head, which only peeps out from behind it.
+                figure.insert(Shape(path: circle(35.6, 45, 3.4), fill: wool[2]), at: 0)
+            }
+            paint(figure, in: context, outline: 2)
+
+            // Inside the outline: a little light on the back, then the white front and face.
+            let belly = ellipse(25.5, 21, 22, 31)
+            context.saveGState()
+            context.addPath(outline)
+            context.clip()
+            if let sheen = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color(0.38, 0.45, 0.58, 0.9), color(0.38, 0.45, 0.58, 0)] as CFArray,
+                locations: [0, 1]
+            ) {
+                let middle = CGPoint(x: 13, y: 40)
+                context.drawRadialGradient(sheen, startCenter: middle, startRadius: 0, endCenter: middle, endRadius: 15, options: [])
+            }
+            context.setFillColor(front)
+            context.addPath(belly)
+            context.addPath(ellipse(27, 43.2, 15.5, 13.5))
+            context.fillPath()
+            // And a cool shade low on the belly, so it reads as round.
+            context.addPath(belly)
+            context.clip()
+            if let shade = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color(0.70, 0.79, 0.92, 0.6), color(0.70, 0.79, 0.92, 0)] as CFArray,
+                locations: [0, 1]
+            ) {
+                context.drawLinearGradient(shade, start: CGPoint(x: 0, y: 5), end: CGPoint(x: 0, y: 18), options: [])
+            }
+            context.restoreGState()
+
+            // Dressed for the cold.
+            var clothes: [Shape] = []
+            switch abs(variant) % penguinVariants {
+            case 1: // a scarf, with one end hanging down
+                clothes.append(Shape(path: roundedRect(11.5, 33.5, 25.5, 5.2, 2.6), fill: wool[0]))
+                clothes.append(Shape(path: roundedRect(27.5, 22.5, 5.2, 13, 2.2), fill: wool[0]))
+            case 2: // a woolly hat with a bobble
+                let cap = CGMutablePath()
+                cap.move(to: CGPoint(x: 14.5, y: 49.5))
+                cap.addQuadCurve(to: CGPoint(x: 33.5, y: 49.5), control: CGPoint(x: 24, y: 66))
+                cap.closeSubpath()
+                clothes.append(Shape(path: cap, fill: wool[1]))
+                clothes.append(Shape(path: roundedRect(13.5, 47.8, 21, 4.2, 2.1), fill: front))
+                clothes.append(Shape(path: circle(24, 58.6, 2.9), fill: front))
+            case 3: // earmuffs
+                let band = CGMutablePath()
+                band.move(to: CGPoint(x: 13.2, y: 45))
+                band.addQuadCurve(to: CGPoint(x: 35, y: 45), control: CGPoint(x: 24, y: 68))
+                clothes.append(Shape(
+                    path: band.copy(strokingWithWidth: 1.8, lineCap: .round, lineJoin: .round, miterLimit: 2),
+                    fill: color(0.30, 0.20, 0.44)
+                ))
+                clothes.append(Shape(path: circle(13.2, 45, 3.7), fill: wool[2]))
+            default:
+                break
+            }
+            if !clothes.isEmpty { paint(clothes, in: context, outline: 1.3) }
+
+            // Face: eyes with a glint, rosy cheeks, and a beak.
+            context.setFillColor(color(0.10, 0.11, 0.15))
+            context.addPath(circle(24.3, 45.4, 1.75))
+            context.addPath(circle(31.3, 45.2, 1.75))
+            context.fillPath()
+            context.setFillColor(color(1, 1, 1))
+            context.addPath(circle(24.85, 46.0, 0.6))
+            context.addPath(circle(31.85, 45.8, 0.6))
+            context.fillPath()
+            context.setFillColor(color(1, 0.58, 0.60, 0.5))
+            context.addPath(circle(21.8, 41.6, 1.9))
+            context.addPath(circle(33.2, 41.4, 1.7))
+            context.fillPath()
+            context.setFillColor(orange)
+            context.addPath(polygon([(26.3, 43.4), (35.8, 41.4), (26.6, 39.6)]))
+            context.fillPath()
+            context.setFillColor(color(0.90, 0.47, 0.10))
+            context.addPath(polygon([(26.6, 40.7), (33, 40.9), (27, 38.9)]))
+            context.fillPath()
+        }
+    }
+
+    /// One flipper, hanging straight down from the shoulder at the top of the picture.
+    static func penguinFlipper() -> CGImage? {
+        drawPoints(width: penguinFlipperSize.width, height: penguinFlipperSize.height) { context in
+            let flipper = CGMutablePath()
+            flipper.move(to: CGPoint(x: 5.5, y: 20.5))
+            flipper.addCurve(to: CGPoint(x: 5.5, y: 1.5), control1: CGPoint(x: 11.5, y: 16), control2: CGPoint(x: 9.5, y: 3.5))
+            flipper.addCurve(to: CGPoint(x: 5.5, y: 20.5), control1: CGPoint(x: 1.5, y: 3.5), control2: CGPoint(x: -0.5, y: 16))
+            flipper.closeSubpath()
+            paint([Shape(path: flipper, fill: penguinCoat)], in: context, outline: 1.8)
         }
     }
 
@@ -556,10 +861,17 @@ enum Artwork {
             ("snow-dot", snowDot()), ("rain-streak", rainStreak()), ("ripple", ripple()),
             ("firefly", fireflyGlow()), ("rainbow", rainbow()), ("snowball", snowball()),
             ("splat", splat()), ("snowplough", snowplough()), ("sleigh", sleigh()),
+            ("meteor", meteor()), ("spark", spark()), ("twinkle", twinkle()),
+            ("snowball-marks", snowballMarks()), ("snowman-arm", snowmanArm()),
+            ("snowman-no-arm", snowman(variant: 0, raisedArm: false)),
+            ("hailstone", hailstone()), ("hail-streak", hailStreak()),
         ]
         for (index, image) in leaves().enumerated() { all.append(("leaf-\(index)", image)) }
         for (index, image) in petals().enumerated() { all.append(("petal-\(index)", image)) }
         for variant in 0..<snowmanVariants { all.append(("snowman-\(variant)", snowman(variant: variant))) }
+        for variant in 0..<penguinVariants { all.append(("penguin-\(variant)", penguin(variant: variant))) }
+        all.append(("penguin-flipper", penguinFlipper()))
+        all.append(("penguin-shadow", penguinShadow()))
         return all
     }
 }

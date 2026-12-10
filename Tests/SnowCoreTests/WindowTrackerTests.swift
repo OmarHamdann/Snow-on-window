@@ -256,6 +256,26 @@ struct WindowTrackerTests {
         #expect(reads(of: tracker, over: 1) == 12)
     }
 
+    @Test func aHeldMouseButtonBringsWakeUpsAsOftenAsAChangeDoes() {
+        let tracker = makeSettledTracker()
+        #expect(tracker.currentInterval == configuration.tickInterval)
+
+        // Nothing has moved yet, but a drag may be about to start.
+        mouse.isButtonDown = true
+        clock.now += configuration.tickInterval
+        tracker.tick()
+        #expect(tracker.currentInterval == configuration.activeInterval)
+        clock.now += configuration.activeInterval
+        #expect(tracker.tick())
+        #expect(tracker.currentInterval == configuration.activeInterval)
+
+        // Let go, and it is back to waking a dozen times a second.
+        mouse.isButtonDown = false
+        clock.now += configuration.activeInterval
+        tracker.tick()
+        #expect(tracker.currentInterval == configuration.tickInterval)
+    }
+
     @Test func readsCarryOnBrieflyAfterTheButtonIsReleasedThenStop() {
         let tracker = makeSettledTracker()
         mouse.isButtonDown = true

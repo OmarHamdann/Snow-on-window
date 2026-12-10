@@ -8,9 +8,11 @@ enum EffectFactory {
         switch kind {
         case .snow: return SnowEffect(size: size)
         case .rain: return RainEffect(size: size)
+        case .hail: return HailEffect(size: size)
         case .leaves: return DriftEffect(size: size, style: .leaves, look: .leaves())
         case .sakura: return DriftEffect(size: size, style: .sakura, look: .sakura())
         case .fireflies: return FireflyEffect(size: size)
+        case .meteors: return MeteorEffect(size: size)
         }
     }
 }

@@ -24,14 +24,27 @@ public struct Surface: Equatable, Sendable {
     /// Full width of the owner's edge.
     public var width: CGFloat
     /// Parts of the edge that are on this screen and not covered by a window in front. Sorted, non-overlapping.
+    /// Empty when the whole edge is out of sight: it is still there, and what lies on it waits.
     public var exposed: [ClosedRange<CGFloat>]
+    /// The stretch of the edge things can lie on, whether or not it can be seen: a window's top less
+    /// its rounded corners. Nil means the whole edge.
+    public var ledge: ClosedRange<CGFloat>?
 
-    public init(owner: Owner, y: CGFloat, originX: CGFloat, width: CGFloat, exposed: [ClosedRange<CGFloat>]) {
+    public init(
+        owner: Owner, y: CGFloat, originX: CGFloat, width: CGFloat,
+        exposed: [ClosedRange<CGFloat>], ledge: ClosedRange<CGFloat>? = nil
+    ) {
         self.owner = owner
         self.y = y
         self.originX = originX
         self.width = width
         self.exposed = exposed
+        self.ledge = ledge
+    }
+
+    /// The stretch of the edge things can lie on, seen or not.
+    public var support: ClosedRange<CGFloat> {
+        ledge ?? originX...(originX + width)
     }
 
     /// Converts from global display coordinates to the scene coordinates of `screen`.
@@ -41,7 +54,8 @@ public struct Surface: Equatable, Sendable {
             y: screen.maxY - y,
             originX: originX - screen.minX,
             width: width,
-            exposed: exposed.map { ($0.lowerBound - screen.minX)...($0.upperBound - screen.minX) }
+            exposed: exposed.map { ($0.lowerBound - screen.minX)...($0.upperBound - screen.minX) },
+            ledge: ledge.map { ($0.lowerBound - screen.minX)...($0.upperBound - screen.minX) }
         )
     }
 }
@@ -98,6 +112,8 @@ public enum SurfaceComputer {
     ///   - windows: Tracked windows, front to back, in global display coordinates.
     ///   - screen: The screen's frame in the same coordinates.
     /// - Returns: Window surfaces front to back, then the Dock, then the ground. Global display coordinates.
+    ///   A window whose top edge is on this screen but entirely hidden behind others is included,
+    ///   with nothing exposed: nothing can land on it, but what already lies there stays put.
     public static func surfaces(
         for windows: [WindowInfo],
         screen: CGRect,
@@ -128,14 +144,14 @@ public enum SurfaceComputer {
 
             let exposed = subtract(cuts, from: lower...upper)
                 .filter { $0.upperBound - $0.lowerBound >= options.minimumSegmentWidth }
-            guard !exposed.isEmpty else { continue }
 
             result.append(Surface(
                 owner: .window(window.id),
                 y: edgeY,
                 originX: bounds.minX,
                 width: bounds.width,
-                exposed: exposed
+                exposed: exposed,
+                ledge: (bounds.minX + inset)...(bounds.maxX - inset)
             ))
         }
 

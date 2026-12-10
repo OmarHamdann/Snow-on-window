@@ -45,4 +45,21 @@ public struct CGWindowListProvider: WindowListProviding {
         }
         return windows
     }
+
+    /// Where one window is at this instant, in global display coordinates, or nil if it is gone.
+    ///
+    /// The whole list is read too seldom to keep anything drawn on a window while the window is
+    /// being dragged, so for those few seconds the one window is asked about in every frame.
+    /// This reads its bounds and nothing else.
+    public func bounds(of window: WindowID) -> CGRect? {
+        guard let entries = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as NSArray? else {
+            return nil
+        }
+        for case let entry as NSDictionary in entries {
+            guard (entry[kCGWindowNumber] as? NSNumber)?.uint32Value == window,
+                  let boundsDictionary = entry[kCGWindowBounds] as? NSDictionary else { continue }
+            return CGRect(dictionaryRepresentation: boundsDictionary as CFDictionary)
+        }
+        return nil
+    }
 }

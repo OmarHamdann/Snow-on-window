@@ -13,6 +13,8 @@
 "status.sakura.light" = "A few petals falling";
 "status.fireflies" = "Fireflies out";
 "status.fireflies.light" = "A few fireflies out";
+"status.meteors" = "Stars falling";
+"status.meteors.light" = "A few stars falling";
 "status.reason.battery" = "%@: on battery";
 "status.reason.lowPower" = "%@: Low Power Mode";
 "status.paused.battery" = "Paused: on battery";
@@ -25,6 +27,9 @@
 "menu.intensity" = "Intensity";
 "menu.wind" = "Wind";
 "menu.rainbow" = "Rainbow After Rain";
+"menu.lightning" = "Lightning with Rain";
+"menu.pointerPlay" = "Weather Plays with the Pointer";
+"menu.pointerPlay.tip" = "Leaves and petals are swept aside as the pointer passes, and fireflies gather where it rests.";
 "menu.wallpaper" = "Change Wallpaper with the Weather";
 "menu.wallpaper.tip" = "Shows a painted wallpaper to match the weather. Your own wallpaper comes back when this is switched off.";
 "menu.pauseOnBattery" = "Pause on Battery";
@@ -40,6 +45,7 @@
 "effect.leaves" = "Leaves";
 "effect.sakura" = "Sakura";
 "effect.fireflies" = "Fireflies";
+"effect.meteors" = "Shooting Stars";
 
 /* Winter extras */
 "winter.snowballs" = "Throw Snowballs on Click";
@@ -47,9 +53,27 @@
 "winter.sendPlough" = "Send Snowplough Now";
 "winter.sleigh" = "Sleigh Fly-Bys";
 "winter.sendSleigh" = "Send Sleigh Now";
-"winter.addSnowman" = "Add Snowman";
+"winter.buildSnowman" = "Build a Snowman";
+"winter.rollSnowball" = "Roll a Snowball";
+"winter.rollSnowball.tip" = "Drag the snowball along the snow and it grows. Stack three, biggest at the bottom, and they become a snowman.";
+"winter.sweep" = "Roll Snowballs with the Pointer";
+"winter.sweep.tip" = "Sweep the pointer through settled snow and it rolls up into a snowball, which rolls on when you let it go. Pick one up and let go mid-swing to throw it. Dropped or thrown, it breaks where it lands and falls as snow again.";
 "winter.removeSnowmen" = "Remove All Snowmen";
 "snowman.remove" = "Remove Snowman";
+"snowball.remove" = "Remove Snowball";
+"winter.throwSnowball" = "Throw a Snowball";
+"winter.throwSnowball.tip" = "A snowball flies in and bursts into loose snow where it lands. One that hits a snowman rocks it.";
+"winter.snowballFlurry" = "Snowball Flurry";
+"shortcut.toggleWeather" = "Turn Weather On or Off";
+"shortcut.keys.controlOption" = "Control + Option";
+"shortcut.keys.controlOptionShift" = "Control + Option + Shift";
+"shortcut.keys.controlOptionCommand" = "Control + Option + Command";
+"settings.section.shortcuts" = "Keyboard Shortcuts";
+"settings.shortcuts.use" = "Use keyboard shortcuts";
+"settings.shortcuts.use.note" = "They work whichever app is in front. Snowballs and snowmen go where the pointer is.";
+"settings.shortcuts.keys" = "Keys to hold";
+"settings.shortcuts.note" = "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first two work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off.";
+"settings.shortcuts.refused" = "macOS would not give Snowdrift %@. Another app may be using it.";
 
 /* Settings window */
 "settings.title" = "Snowdrift Settings";
@@ -63,7 +87,7 @@
 "settings.section.screens" = "Screens";
 "settings.screens.note" = "Choose which screens show the weather.";
 "settings.section.winter" = "Winter Extras";
-"settings.winter.note" = "These work while it is snowing.";
+"settings.winter.note" = "These work while it is snowing. Drag a snowman to move it: let go over a window and it stands on the window and rides along with it. Click one for a wave; right-click to remove it. Hit one hard enough with a big snowball and it topples into snowballs, which you can stack again.";
 "settings.section.rain" = "Rain";
 "settings.section.wallpaper" = "Wallpaper";
 "settings.wallpaper.note" = "Shows a painted wallpaper that matches the weather. Your own wallpaper comes back when this is switched off.";
@@ -84,3 +108,42 @@
 "language.system" = "System";
 "language.english" = "English";
 "language.arabic" = "العربية";
+
+/* Version 2: hail */
+"effect.hail" = "Hail";
+"status.hail" = "Hailing";
+"status.hail.light" = "Hailing lightly";
+
+/* Version 2: scenes, and weather that changes by itself */
+"menu.scenes" = "Scenes";
+"settings.scene" = "Scene";
+"settings.scene.custom" = "Custom";
+"shortcut.nextScene" = "Next Scene";
+"scene.gentleSnowfall" = "Gentle Snowfall";
+"scene.blizzard" = "Blizzard";
+"scene.lightShower" = "Light Shower";
+"scene.thunderstorm" = "Thunderstorm";
+"scene.hailstorm" = "Hailstorm";
+"scene.autumnBreeze" = "Autumn Breeze";
+"scene.blossomDrift" = "Blossom Drift";
+"scene.summerNight" = "Summer Night";
+"scene.starryNight" = "Starry Night";
+"menu.rhythm" = "Automatic Weather";
+"rhythm.off" = "Off";
+"rhythm.seasons" = "Follow the Seasons";
+"rhythm.everyQuarterHour" = "New Scene Every 15 Minutes";
+"rhythm.everyHour" = "New Scene Every Hour";
+"settings.rhythm.note" = "Automatic weather changes the scene by itself. Following the seasons goes by the clock and calendar of this Mac and the region chosen in System Settings. It is not a forecast, and nothing is looked up on the internet.";
+
+/* Version 2: gusty wind, and clearing the snow */
+"menu.gusts" = "Gusty Wind";
+"menu.gusts.tip" = "Every so often the wind rises for a few seconds and dies away again. While it blows, loose snow comes off the tops of windows and leaves are lifted from where they lie.";
+"winter.clearSnow" = "Clear the Snow";
+"winter.clearSnow.tip" = "Melts away the snow that has settled. Snowmen, snowballs and penguins stay.";
+
+/* Version 2: penguins */
+"winter.addPenguin" = "Add a Penguin";
+"winter.addPenguin.tip" = "A penguin drops in and waddles about on window tops, the Dock and the bottom of the screen. Drag it to move it, click it for a flap, and right-click to remove it.";
+"winter.removePenguins" = "Remove All Penguins";
+"penguin.remove" = "Remove This Penguin";
+"settings.penguin.note" = "A penguin waddles about on window tops, the Dock and the bottom of the screen. Drag it to move it, click it for a flap, and right-click to remove it. Jerk its window and it slides away on its belly. A snowball bowls it over.";

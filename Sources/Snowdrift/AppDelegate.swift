@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var wallpapers: WallpaperManager?
     private var settingsWindow: SettingsWindowController?
     private var languageObserver: NSObjectProtocol?
+    private let hotKeys = HotKeys()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The language comes first: everything made below takes its words from it.
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 Localizer.shared.use(self.settings.language)
+                self.updateHotKeys()
             }
         }
 
@@ -26,15 +28,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let winter = WinterMenuActions(
             isSnowing: { [weak overlays] in overlays?.isSnowing ?? false },
             snowmanCount: { [weak overlays] in overlays?.snowmanCount ?? 0 },
-            addSnowman: { [weak overlays] in overlays?.addSnowman() },
+            perform: { [weak overlays] action in
+                // Chosen with its keys while the menu is open, it is the shortcut, and goes where
+                // the pointer is. Chosen with the mouse, the pointer is up at the menu.
+                let byKey = NSApp.currentEvent?.type == .keyDown
+                overlays?.perform(action, at: byKey ? NSEvent.mouseLocation : nil)
+            },
             removeAllSnowmen: { [weak overlays] in overlays?.removeAllSnowmen() },
-            sendSnowplough: { [weak overlays] in overlays?.sendSnowplough() },
-            sendSleigh: { [weak overlays] in overlays?.sendSleigh() }
+            penguinCount: { [weak overlays] in overlays?.penguinCount ?? 0 },
+            removeAllPenguins: { [weak overlays] in overlays?.removeAllPenguins() },
+            chooseScene: { [weak overlays] scene in overlays?.choose(scene) }
         )
+        let hotKeys = hotKeys
         let settingsWindow = SettingsWindowController(
             settings: settings,
             status: { [weak overlays] in overlays?.status ?? .unavailable },
-            winter: winter
+            winter: winter,
+            shortcutProblems: { ShortcutAction.allCases.filter { hotKeys.refused[$0] != nil } }
         )
         let menuBar = MenuBarController(
             settings: settings,
@@ -42,9 +52,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             winter: winter,
             openSettings: { [weak settingsWindow] in settingsWindow?.show() }
         )
-        overlays.onStatusChange = { [weak menuBar, weak settingsWindow] in
+        overlays.onStatusChange = { [weak self, weak menuBar, weak settingsWindow] in
+            // First, so the settings window is told of any shortcut macOS would not hand over.
+            self?.updateHotKeys()
             menuBar?.refresh()
             settingsWindow?.statusDidChange()
+        }
+        hotKeys.onPress = { [weak overlays] action in
+            // Snowballs and snowmen go where the pointer is.
+            overlays?.perform(action, at: NSEvent.mouseLocation)
         }
         overlays.onDebugCommand = { [weak self] command in self?.handleDebugCommand(command) ?? false }
         self.overlays = overlays
@@ -52,10 +68,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.settingsWindow = settingsWindow
         NSApp.mainMenu = makeMainMenu()
         overlays.start()
+        updateHotKeys()
 
         let wallpapers = WallpaperManager(settings: settings)
         self.wallpapers = wallpapers
         wallpapers.start()
+    }
+
+    /// Registers the keyboard shortcuts that can do something just now: the one that switches the
+    /// weather on and off whenever shortcuts are wanted, and the winter ones only while it snows,
+    /// so that their keys are left to other apps the rest of the time.
+    private func updateHotKeys() {
+        var wanted: Set<ShortcutAction> = []
+        if settings.keyboardShortcuts, let overlays {
+            let snowing = overlays.isSnowing
+            wanted = Set(ShortcutAction.allCases.filter { !$0.needsSnow || snowing })
+        }
+        hotKeys.set(wanted, modifiers: settings.shortcutKeys)
     }
 
     /// Testing aid: SNOWDRIFT_DEFAULTS_SUITE=name keeps settings in a separate store, so trying
@@ -119,6 +148,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "menu":
             menuBar?.debugLines().forEach(say)
             return true
+        case "hotkeys":
+            hotKeys.debugLines().forEach(say)
+            return true
+        case "hotkey" where parts.count == 2:
+            // "hotkey=throwSnowball": as if its keys had been pressed, with the pointer where it is.
+            guard let action = ShortcutAction(rawValue: parts[1]) else {
+                say("hotkey \(parts[1]): no such shortcut")
+                return true
+            }
+            hotKeys.debugPress(action)
+            say("hotkey \(parts[1]): pressed")
+            return true
         case "settings" where parts.count == 1:
             settingsWindow?.show()
             return true
@@ -143,6 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hotKeys.stop()
         overlays?.stop()
         wallpapers?.stop()
     }

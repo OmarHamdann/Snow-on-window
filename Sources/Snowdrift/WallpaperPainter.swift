@@ -24,9 +24,11 @@ enum WallpaperPainter {
         switch effect {
         case .snow: canvas.paintWinter()
         case .rain: canvas.paintRain()
+        case .hail: canvas.paintHail()
         case .leaves: canvas.paintAutumn()
         case .sakura: canvas.paintSpring()
         case .fireflies: canvas.paintNight()
+        case .meteors: canvas.paintStarlight()
         }
         canvas.finish()
         return context.makeImage()
@@ -45,9 +47,11 @@ enum WallpaperPainter {
         switch effect {
         case .snow: return 0x5107
         case .rain: return 0x7A12
+        case .hail: return 0x4A11
         case .leaves: return 0xA07
         case .sakura: return 0x5A6
         case .fireflies: return 0xF1F
+        case .meteors: return 0x57A2
         }
     }
 }
@@ -493,6 +497,39 @@ private struct Canvas {
         }
     }
 
+    /// Hail: a slate storm sky with a pale break low down, dark fells, and a moor whitened with hailstones.
+    mutating func paintHail() {
+        sky([(0, Tint(0.80, 0.80, 0.74)), (0.34, Tint(0.66, 0.70, 0.72)), (0.62, Tint(0.33, 0.39, 0.49)), (1, Tint(0.14, 0.17, 0.26))])
+        // Where the storm has not reached yet, the light still gets in under the cloud.
+        glow(0.68, 0.43, radius: 0.36, Tint(1, 0.94, 0.78), 0.55, squash: 0.36)
+        for row in 0..<4 {
+            let y = 0.96 - CGFloat(row) * 0.1
+            for _ in 0..<5 {
+                cloud(random(-0.05, 1.05), y + random(-0.03, 0.03), span: random(0.34, 0.52),
+                      Tint(0.13, 0.16, 0.24).mixed(with: Tint(0.50, 0.55, 0.62), CGFloat(row) * 0.26), 0.55)
+            }
+        }
+
+        hills(base: 0.45, rise: 0.15, jagged: true, top: Tint(0.30, 0.36, 0.45), bottom: Tint(0.44, 0.50, 0.57))
+        mist(at: 0.38, depth: 0.07, Tint(0.82, 0.85, 0.86), 0.5)
+        let fell = hills(base: 0.33, rise: 0.07, top: Tint(0.25, 0.31, 0.33), bottom: Tint(0.36, 0.42, 0.43))
+        for _ in 0..<20 {
+            let x = random(0, 1) * width
+            pine(x: x, ground: fell.height(at: x) - 4 * unit, size: random(40, 78) * unit, Tint(0.12, 0.20, 0.22))
+        }
+        mist(at: 0.27, depth: 0.05, Tint(0.78, 0.82, 0.85), 0.4)
+
+        // The moor: each nearer rise is paler, where more hail lies.
+        let moor = hills(base: 0.21, rise: 0.05, top: Tint(0.50, 0.56, 0.58), bottom: Tint(0.36, 0.42, 0.44), marks: 16)
+        flecks(count: 500, below: moor, tints: [Tint(0.90, 0.94, 0.98), Tint(0.78, 0.85, 0.93), .white], size: 1.6...4, alpha: 0.8)
+        for x in [0.08, 0.16, 0.86, 0.93] as [CGFloat] {
+            let place = (x + random(-0.012, 0.012)) * width
+            pine(x: place, ground: moor.height(at: place) - 6 * unit, size: random(150, 230) * unit, Tint(0.10, 0.18, 0.20))
+        }
+        let near = hills(base: 0.09, rise: 0.03, top: Tint(0.74, 0.80, 0.85), bottom: Tint(0.52, 0.59, 0.66), marks: 18)
+        flecks(count: 380, below: near, tints: [.white, Tint(0.90, 0.95, 1), Tint(0.80, 0.88, 0.96)], size: 3...7, alpha: 0.9)
+    }
+
     /// Autumn: a low golden sun, hazy purple hills, and woods in orange, red and gold.
     mutating func paintAutumn() {
         sky([(0, Tint(0.99, 0.88, 0.64)), (0.36, Tint(0.99, 0.84, 0.60)), (0.62, Tint(0.94, 0.68, 0.52)), (1, Tint(0.50, 0.56, 0.78))])
@@ -562,6 +599,31 @@ private struct Canvas {
         let lawn = hills(base: 0.09, rise: 0.028, top: Tint(0.50, 0.78, 0.46), bottom: Tint(0.32, 0.58, 0.36), marks: 18)
         flecks(count: 620, below: lawn,
                tints: [Tint(1, 0.84, 0.90), Tint(0.99, 0.72, 0.82), Tint(1, 0.97, 0.80), .white], size: 2...4.6, alpha: 0.9)
+    }
+
+    /// Starlight: a moonless sky thick with stars over snowy peaks, with the last light low on the horizon.
+    mutating func paintStarlight() {
+        sky([(0, Tint(0.20, 0.30, 0.46)), (0.22, Tint(0.10, 0.17, 0.34)), (0.6, Tint(0.04, 0.07, 0.20)), (1, Tint(0.02, 0.03, 0.10))])
+        // The band of the galaxy, tilted across the sky.
+        glow(0.58, 0.78, radius: 0.7, Tint(0.42, 0.44, 0.78), 0.20, squash: 0.26)
+        glow(0.30, 0.66, radius: 0.5, Tint(0.52, 0.40, 0.70), 0.12, squash: 0.3)
+        stars(count: 1100, above: 0.30)
+        // The last of the dusk behind the mountains.
+        glow(0.24, 0.30, radius: 0.55, Tint(0.36, 0.62, 0.78), 0.26, squash: 0.3)
+
+        hills(base: 0.44, rise: 0.20, jagged: true, top: Tint(0.34, 0.42, 0.62), bottom: Tint(0.10, 0.15, 0.30))
+        mist(at: 0.33, depth: 0.07, Tint(0.40, 0.52, 0.74), 0.22)
+        hills(base: 0.33, rise: 0.12, jagged: true, top: Tint(0.16, 0.22, 0.40), bottom: Tint(0.06, 0.10, 0.22))
+        let treeline = hills(base: 0.22, rise: 0.05, top: Tint(0.05, 0.09, 0.18), bottom: Tint(0.03, 0.06, 0.13))
+        for _ in 0..<60 {
+            let x = random(0, 1) * width
+            pine(x: x, ground: treeline.height(at: x) - 4 * unit, size: random(44, 100) * unit, Tint(0.02, 0.05, 0.11))
+        }
+        let slope = hills(base: 0.11, rise: 0.04, top: Tint(0.20, 0.27, 0.46), bottom: Tint(0.08, 0.12, 0.26), marks: 18)
+        for x in [0.05, 0.11, 0.89, 0.95] as [CGFloat] {
+            let place = (x + random(-0.012, 0.012)) * width
+            pine(x: place, ground: slope.height(at: place) - 6 * unit, size: random(150, 230) * unit, Tint(0.02, 0.04, 0.09))
+        }
     }
 
     /// Night: a moon and stars over dark woods and a meadow, with a little warm light low down.

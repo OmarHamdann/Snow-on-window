@@ -15,6 +15,7 @@ struct SettingsView: View {
             weather
             screens
             winterExtras
+            shortcuts
             rain
             wallpaper
             general
@@ -49,12 +50,20 @@ struct SettingsView: View {
     }
 
     private var weather: some View {
-        Section(L10n.text("settings.section.weather", "Weather")) {
+        Section {
             Toggle(L10n.text("settings.showWeather", "Show weather"), isOn: model.binding(\.isEnabled))
 
             Picker(L10n.text("settings.kind", "Kind"), selection: model.binding(\.effect)) {
                 ForEach(EffectKind.allCases, id: \.self) { kind in
                     Text(kind.localizedName).tag(kind)
+                }
+            }
+
+            Picker(L10n.text("settings.scene", "Scene"), selection: model.scene) {
+                // What shows when the settings are not any one of the scenes.
+                Text(L10n.text("settings.scene.custom", "Custom")).tag(WeatherScene?.none)
+                ForEach(WeatherScene.allCases, id: \.self) { scene in
+                    Text(scene.localizedName).tag(WeatherScene?.some(scene))
                 }
             }
 
@@ -82,6 +91,39 @@ struct SettingsView: View {
                 // dragging left blows the weather to the left in every language.
                 .environment(\.layoutDirection, .leftToRight)
             }
+
+            Toggle(isOn: model.binding(\.gustyWind)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("menu.gusts", "Gusty Wind"))
+                    note(L10n.text(
+                        "menu.gusts.tip",
+                        "Every so often the wind rises for a few seconds and dies away again. While it blows, loose snow comes off the tops of windows and leaves are lifted from where they lie."
+                    ))
+                }
+            }
+
+            Toggle(isOn: model.binding(\.pointerPlay)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("menu.pointerPlay", "Weather Plays with the Pointer"))
+                    note(L10n.text(
+                        "menu.pointerPlay.tip",
+                        "Leaves and petals are swept aside as the pointer passes, and fireflies gather where it rests."
+                    ))
+                }
+            }
+
+            Picker(L10n.text("menu.rhythm", "Automatic Weather"), selection: model.binding(\.weatherRhythm)) {
+                ForEach(WeatherRhythm.allCases, id: \.self) { rhythm in
+                    Text(rhythm.localizedName).tag(rhythm)
+                }
+            }
+        } header: {
+            Text(L10n.text("settings.section.weather", "Weather"))
+        } footer: {
+            note(L10n.text(
+                "settings.rhythm.note",
+                "Automatic weather changes the scene by itself. Following the seasons goes by the clock and calendar of this Mac and the region chosen in System Settings. It is not a forecast, and nothing is looked up on the internet."
+            ))
         }
     }
 
@@ -105,30 +147,121 @@ struct SettingsView: View {
                 isOn: model.binding(\.ploughsDockAutomatically)
             )
             Toggle(L10n.text("winter.sleigh", "Sleigh Fly-Bys"), isOn: model.binding(\.sleighVisits))
+            Toggle(isOn: model.binding(\.sweepsSnowballs)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("winter.sweep", "Roll Snowballs with the Pointer"))
+                    note(L10n.text(
+                        "winter.sweep.tip",
+                        "Sweep the pointer through settled snow and it rolls up into a snowball, which rolls on when you let it go. Pick one up and let go mid-swing to throw it. Dropped or thrown, it breaks where it lands and falls as snow again."
+                    ))
+                }
+            }
 
             HStack {
-                Button(L10n.text("winter.addSnowman", "Add Snowman")) { model.actions.addSnowman() }
-                    .disabled(!model.isSnowing)
+                actionButton(.buildSnowman)
+                actionButton(.rollSnowball)
+                Spacer(minLength: 0)
+            }
+            .disabled(!model.isSnowing)
+            HStack {
+                actionButton(.throwSnowball)
+                actionButton(.snowballFlurry)
+                Spacer(minLength: 0)
+            }
+            .disabled(!model.isSnowing)
+            HStack {
                 Button(L10n.text("winter.removeSnowmen", "Remove All Snowmen")) { model.actions.removeAllSnowmen() }
                     .disabled(model.snowmanCount == 0)
                 Spacer(minLength: 0)
             }
             HStack {
-                Button(L10n.text("winter.sendPlough", "Send Snowplough Now")) { model.actions.sendSnowplough() }
-                Button(L10n.text("winter.sendSleigh", "Send Sleigh Now")) { model.actions.sendSleigh() }
+                actionButton(.addPenguin)
+                    .disabled(!model.isSnowing || model.penguinCount >= PenguinStage.limit)
+                Button(L10n.text("winter.removePenguins", "Remove All Penguins")) { model.actions.removeAllPenguins() }
+                    .disabled(model.penguinCount == 0)
+                Spacer(minLength: 0)
+            }
+            HStack {
+                actionButton(.sendSnowplough)
+                actionButton(.sendSleigh)
+                Spacer(minLength: 0)
+            }
+            .disabled(!model.isSnowing)
+            HStack {
+                actionButton(.clearSnow)
                 Spacer(minLength: 0)
             }
             .disabled(!model.isSnowing)
         } header: {
             Text(L10n.text("settings.section.winter", "Winter Extras"))
         } footer: {
-            note(L10n.text("settings.winter.note", "These work while it is snowing."))
+            VStack(alignment: .leading, spacing: 4) {
+                note(L10n.text(
+                    "settings.winter.note",
+                    "These work while it is snowing. Drag a snowman to move it: let go over a window and it stands on the window and rides along with it. Click one for a wave; right-click to remove it. Hit one hard enough with a big snowball and it topples into snowballs, which you can stack again."
+                ))
+                note(L10n.text(
+                    "winter.rollSnowball.tip",
+                    "Drag the snowball along the snow and it grows. Stack three, biggest at the bottom, and they become a snowman."
+                ))
+                note(L10n.text(
+                    "settings.penguin.note",
+                    "A penguin waddles about on window tops, the Dock and the bottom of the screen. Drag it to move it, click it for a flap, and right-click to remove it. Jerk its window and it slides away on its belly. A snowball bowls it over."
+                ))
+            }
+        }
+    }
+
+    private var shortcuts: some View {
+        Section {
+            Toggle(isOn: model.binding(\.keyboardShortcuts)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("settings.shortcuts.use", "Use keyboard shortcuts"))
+                    note(L10n.text(
+                        "settings.shortcuts.use.note",
+                        "They work whichever app is in front. Snowballs and snowmen go where the pointer is."
+                    ))
+                }
+            }
+
+            Picker(L10n.text("settings.shortcuts.keys", "Keys to hold"), selection: model.binding(\.shortcutKeys)) {
+                ForEach(ShortcutModifiers.allCases, id: \.self) { keys in
+                    // The signs for keys are written the same way round in every language, so
+                    // they are kept apart from the words beside them.
+                    Text(verbatim: "\u{2066}\(keys.symbols)\u{2069}  \(keys.localizedName)").tag(keys)
+                }
+            }
+            .disabled(!model.settings.keyboardShortcuts)
+
+            ForEach(ShortcutAction.allCases, id: \.self) { action in
+                LabeledContent(action.localizedName) {
+                    Text(verbatim: "\u{2066}\(model.settings.shortcutKeys.label(for: action))\u{2069}")
+                        .foregroundStyle(model.settings.keyboardShortcuts ? .primary : .tertiary)
+                }
+            }
+        } header: {
+            Text(L10n.text("settings.section.shortcuts", "Keyboard Shortcuts"))
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                note(L10n.text(
+                    "settings.shortcuts.note",
+                    "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first two work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off."
+                ))
+                if !model.refusedShortcuts.isEmpty {
+                    note(L10n.format(
+                        "settings.shortcuts.refused",
+                        "macOS would not give Snowdrift %@. Another app may be using it.",
+                        model.refusedShortcuts.map { model.settings.shortcutKeys.label(for: $0) }.joined(separator: "  ")
+                    ))
+                }
+            }
         }
     }
 
     private var rain: some View {
         Section(L10n.text("settings.section.rain", "Rain")) {
             Toggle(L10n.text("menu.rainbow", "Rainbow After Rain"), isOn: model.binding(\.rainbowAfterRain))
+            Toggle(L10n.text("menu.lightning", "Lightning with Rain"), isOn: model.binding(\.lightning))
         }
     }
 
@@ -190,6 +323,11 @@ struct SettingsView: View {
                 note(L10n.format("settings.version", "Version %@", model.version))
             }
         }
+    }
+
+    /// A button that does one of the things that also has a keyboard shortcut.
+    private func actionButton(_ action: ShortcutAction) -> some View {
+        Button(action.localizedName) { model.actions.perform(action) }
     }
 
     /// Small grey explanatory text, starting at the same edge as the words above it.

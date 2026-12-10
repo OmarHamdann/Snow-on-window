@@ -4,9 +4,13 @@ import Foundation
 public enum EffectKind: String, CaseIterable, Sendable {
     case snow
     case rain
+    /// Hailstones, which bounce off whatever they land on.
+    case hail
     case leaves
     case sakura
     case fireflies
+    /// Shooting stars.
+    case meteors
 }
 
 /// User preferences, stored locally in `UserDefaults`. Nothing here ever leaves the Mac.
@@ -28,6 +32,15 @@ public final class Settings {
         case originalWallpapers
         case originalWallpaperFits
         case language
+        case lightning
+        case pointerPlay
+        case sweepsSnowballs
+        case keyboardShortcuts
+        case shortcutKeys
+        case gustyWind
+        case weatherRhythm
+        case weatherChangedAt
+        case penguins
     }
 
     /// Posted on the main thread after any value changes. `object` is the `Settings` instance.
@@ -37,6 +50,9 @@ public final class Settings {
     public static let windRange: ClosedRange<Double> = -1...1
 
     private let defaults: UserDefaults
+    /// How many `batch` calls are under way, and whether anything changed during them.
+    private var batchDepth = 0
+    private var changedInBatch = false
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -54,6 +70,13 @@ public final class Settings {
             Key.sleighVisits.rawValue: true,
             Key.changesWallpaper.rawValue: false,
             Key.language.rawValue: AppLanguage.Preference.system.rawValue,
+            Key.lightning.rawValue: true,
+            Key.pointerPlay.rawValue: true,
+            Key.sweepsSnowballs.rawValue: true,
+            Key.keyboardShortcuts.rawValue: true,
+            Key.shortcutKeys.rawValue: ShortcutModifiers.controlOption.rawValue,
+            Key.gustyWind.rawValue: true,
+            Key.weatherRhythm.rawValue: WeatherRhythm.off.rawValue,
         ])
     }
 
@@ -166,6 +189,98 @@ public final class Settings {
         }
     }
 
+    /// Whether rain comes with the occasional soft flash of lightning.
+    public var lightning: Bool {
+        get { defaults.bool(forKey: Key.lightning.rawValue) }
+        set { set(newValue, for: .lightning) }
+    }
+
+    /// Whether the weather reacts to the pointer: leaves and petals are swept aside as it passes,
+    /// and fireflies gather where it rests.
+    public var pointerPlay: Bool {
+        get { defaults.bool(forKey: Key.pointerPlay.rawValue) }
+        set { set(newValue, for: .pointerPlay) }
+    }
+
+    /// Whether sweeping the pointer through settled snow rolls it up into snowballs.
+    public var sweepsSnowballs: Bool {
+        get { defaults.bool(forKey: Key.sweepsSnowballs.rawValue) }
+        set { set(newValue, for: .sweepsSnowballs) }
+    }
+
+    /// Whether the app's key combinations work. They work in every app, so they can be switched off.
+    public var keyboardShortcuts: Bool {
+        get { defaults.bool(forKey: Key.keyboardShortcuts.rawValue) }
+        set { set(newValue, for: .keyboardShortcuts) }
+    }
+
+    /// Which keys are held down with a shortcut's letter.
+    public var shortcutKeys: ShortcutModifiers {
+        get { ShortcutModifiers(rawValue: defaults.string(forKey: Key.shortcutKeys.rawValue) ?? "") ?? .controlOption }
+        set { set(newValue.rawValue, for: .shortcutKeys) }
+    }
+
+    /// Whether the wind comes in gusts: every so often it blows harder for a few seconds, and
+    /// carries loose snow and leaves off the tops of windows.
+    public var gustyWind: Bool {
+        get { defaults.bool(forKey: Key.gustyWind.rawValue) }
+        set { set(newValue, for: .gustyWind) }
+    }
+
+    /// Whether the weather changes by itself, and how.
+    public var weatherRhythm: WeatherRhythm {
+        get { WeatherRhythm(rawValue: defaults.string(forKey: Key.weatherRhythm.rawValue) ?? "") ?? .off }
+        set { set(newValue.rawValue, for: .weatherRhythm) }
+    }
+
+    /// When the weather last changed by itself.
+    public var weatherChangedAt: Date? {
+        get {
+            let seconds = defaults.double(forKey: Key.weatherChangedAt.rawValue)
+            return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+        }
+        set {
+            // Bookkeeping, not a preference: saved quietly, without announcing a settings change.
+            if let newValue {
+                // As an object, the way every other setting is stored.
+                defaults.set(NSNumber(value: newValue.timeIntervalSince1970), forKey: Key.weatherChangedAt.rawValue)
+            } else {
+                defaults.removeObject(forKey: Key.weatherChangedAt.rawValue)
+            }
+        }
+    }
+
+    /// The penguins the user has put on the desktop, and where each one stands.
+    public var penguins: [PlacedCharacter] {
+        get {
+            guard let data = defaults.data(forKey: Key.penguins.rawValue) else { return [] }
+            return (try? JSONDecoder().decode([PlacedCharacter].self, from: data)) ?? []
+        }
+        set {
+            guard newValue != penguins, let data = try? JSONEncoder().encode(newValue) else { return }
+            set(data, for: .penguins)
+        }
+    }
+
+    /// Writes down where the penguins have wandered to: for each one named, its new bottom-left
+    /// corner. Which penguins there are stays as it is. Bookkeeping, not a preference: saved
+    /// quietly, without announcing a settings change.
+    public func movePenguins(to places: [String: CGPoint]) {
+        var all = penguins
+        var changed = false
+        for index in all.indices {
+            guard let place = places[all[index].id] else { continue }
+            let x = Double(place.x)
+            let y = Double(place.y)
+            guard all[index].x != x || all[index].y != y else { continue }
+            all[index].x = x
+            all[index].y = y
+            changed = true
+        }
+        guard changed, let data = try? JSONEncoder().encode(all) else { return }
+        defaults.set(data, forKey: Key.penguins.rawValue)
+    }
+
     /// Which language the app's menus and windows use: the Mac's own, or one picked here.
     public var language: AppLanguage.Preference {
         get { AppLanguage.Preference(rawValue: defaults.string(forKey: Key.language.rawValue) ?? "") ?? .system }
@@ -190,10 +305,25 @@ public final class Settings {
         min(max(value, range.lowerBound), range.upperBound)
     }
 
+    /// Makes several changes and announces them once, when all of them are made, so that
+    /// nothing acts on a half-changed set of choices.
+    public func batch(_ changes: () -> Void) {
+        batchDepth += 1
+        changes()
+        batchDepth -= 1
+        guard batchDepth == 0, changedInBatch else { return }
+        changedInBatch = false
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+    }
+
     /// Stores a value and announces the change, unless it is the value already stored.
     private func set<Value: Equatable>(_ value: Value, for key: Key) {
         if let current = defaults.object(forKey: key.rawValue) as? Value, current == value { return }
         defaults.set(value, forKey: key.rawValue)
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        if batchDepth > 0 {
+            changedInBatch = true
+        } else {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
     }
 }

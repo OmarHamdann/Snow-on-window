@@ -21,6 +21,61 @@ protocol WinterExtras: AnyObject {
 
     /// Whether the snowplough comes by itself when the snow on the Dock gets deep.
     var ploughsAutomatically: Bool { get set }
+
+    /// Starts building a snowman on the ground: three snowballs roll in, gathering snow, and stack up.
+    /// - Parameters:
+    ///   - variant: Which hat and scarf it will wear, passed back when it is finished.
+    ///   - x: Where along the bottom of the screen it is wanted, in scene coordinates; `nil` for anywhere.
+    ///   - taken: Where snowmen already stand along the bottom, so it is not built on top of one.
+    /// - Returns: False if there is no clear stretch of ground to build on.
+    @discardableResult
+    func buildSnowman(variant: Int, near x: CGFloat?, avoiding taken: [CGFloat]) -> Bool
+
+    /// Takes the snow off a stretch of an edge, as a snowball rolled by hand passes over it.
+    /// - Parameter stretch: In scene coordinates along the edge.
+    /// - Returns: How much snow was there, in square points.
+    func gatherSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>) -> CGFloat
+
+    /// How deep the snow lies on an edge at `x`, in points. Scene coordinates.
+    func snowDepth(on owner: Surface.Owner, at x: CGFloat) -> CGFloat
+
+    /// Shows a puff of snow at `point`, where a snowball burst.
+    func puff(at point: CGPoint)
+
+    /// A snowball has broken at `point`, and what it was made of flies out as loose snow, which
+    /// falls and settles like any other.
+    /// - Parameters:
+    ///   - velocity: What the ball was doing as it broke, in points per second.
+    ///   - onAnEdge: It broke by coming down on something flat, not against something in its way.
+    func scatterSnow(ofBallWithRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool)
+
+    /// Something has landed in the snow lying on a stretch of an edge, and knocks a share of it into the air.
+    /// - Parameter stretch: In scene coordinates along the edge.
+    func kickUpSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat)
+
+    /// Melts away the snow that has settled on everything. Snow in the air keeps falling.
+    /// - Returns: Whether there was any to clear.
+    @discardableResult
+    func clearSnow() -> Bool
+
+    /// Called when a thrown snowball arrives, with where in scene coordinates, how fast it was
+    /// going and how big it was, so that whatever stands there can be knocked by it.
+    var onSnowballStrike: ((CGPoint, CGVector, CGFloat) -> Void)? { get set }
+
+    /// Called when a snowman is finished, with where its feet stand in scene coordinates and its variant.
+    /// From then on it is a thing of its own on the desktop, not part of the weather.
+    var onSnowmanBuilt: ((CGPoint, Int) -> Void)? { get set }
+}
+
+/// Choices from Settings that only some kinds of weather act on.
+struct EffectOptions: Equatable {
+    /// Rain: an occasional soft flash of lightning.
+    var lightning = true
+    /// Leaves and petals are swept aside by the pointer, and fireflies gather where it rests.
+    var reactsToPointer = true
+    /// The wind blows in squalls: every so often it rises for a few seconds and dies away again.
+    /// Fireflies and shooting stars take no notice of wind.
+    var gusts = false
 }
 
 @MainActor
@@ -36,6 +91,13 @@ protocol EffectEngine: AnyObject {
 
     /// Brings the effect up to the present: settles what has landed, starts what is new.
     func advance()
+
+    /// A window is being moved right now, and this is where the left end of its top edge is at
+    /// this instant, in scene coordinates. Told in every frame of the display while the window
+    /// moves, so that what lies on it is drawn on it and not where it was last read to be; `nil`
+    /// once it has stopped. Only where things are drawn changes: what happens to them is still
+    /// worked out from the readings given to `surfacesDidChange`.
+    func follow(_ owner: Surface.Owner, to origin: CGPoint?)
 
     /// Freezes or resumes everything, exactly where it is.
     func setPaused(_ paused: Bool)
@@ -64,6 +126,16 @@ protocol EffectEngine: AnyObject {
     /// Pixels per point of the screen the effect is on, so edges are drawn sharp.
     var contentsScale: CGFloat { get set }
 
+    var options: EffectOptions { get set }
+
+    /// Where the pointer is on this screen, in scene coordinates, or nil when it is elsewhere.
+    /// Told just before each `advance()`. Only its position is passed on; nothing is clicked or read.
+    func pointerMoved(to point: CGPoint?)
+
+    /// Developer aid: makes something that normally happens now and then happen at once.
+    /// Returns whether the effect knew what was meant.
+    func debugTrigger(_ name: String) -> Bool
+
     /// One line of numbers for debug logging.
     var debugSummary: String { get }
 
@@ -72,4 +144,24 @@ protocol EffectEngine: AnyObject {
 
     /// Debugging: draws what the effect's layers are showing at this instant into `context`.
     func debugDraw(in context: CGContext)
+
+    /// Developer aid: puts a covering `depth` points deep on every window top at once, to save
+    /// waiting for it to fall.
+    func debugLayDown(depth: CGFloat)
+
+    /// Developer aid: one line about each edge that has something lying on it.
+    func debugLines() -> [String]
+
+    /// Developer aid: what lies on one edge at this instant and where it is being drawn, as one
+    /// line of `name=value` pairs. Nil if nothing lies there.
+    func debugWatch(_ owner: Surface.Owner) -> String?
+}
+
+extension EffectEngine {
+    func follow(_ owner: Surface.Owner, to origin: CGPoint?) {}
+    func pointerMoved(to point: CGPoint?) {}
+    func debugTrigger(_ name: String) -> Bool { false }
+    func debugLayDown(depth: CGFloat) {}
+    func debugLines() -> [String] { [] }
+    func debugWatch(_ owner: Surface.Owner) -> String? { nil }
 }

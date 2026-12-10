@@ -68,6 +68,18 @@ public struct SnowSimulation {
         /// Steady sideways drift in points per second; gusts are layered on top. Negative blows left.
         /// Change it on a running simulation with `setWind(_:)`, not directly.
         public var baseWind: CGFloat = 8
+        /// How hard the wind blows in a squall, in points per second on top of the steady wind;
+        /// 0 for a wind without squalls. Change it on a running simulation with `setWind(_:squall:)`.
+        public var squall: CGFloat = 0
+        /// A squall scours the tops of the piles on windows. Snow lower than this share of the
+        /// deepest a pile gets is sheltered from it and stays.
+        public var skimDepth: CGFloat = 0.6
+        /// The share of the snow above that depth a squall at its peak carries off each second.
+        public var skimRate: CGFloat = 0.18
+        /// A squall weaker than this share of its peak leaves the snow lying.
+        public var skimThreshold: CGFloat = 0.3
+        /// The size of the wisps of snow a squall carries off, in square points.
+        public var skimClumpArea: CGFloat = 22
         public var windowPile = SnowPile.Configuration(maxHeight: 28)
         public var groundPile = SnowPile.Configuration(maxHeight: 22, edgeHeight: .infinity)
         public var dockPile = SnowPile.Configuration(maxHeight: 20)
@@ -79,13 +91,30 @@ public struct SnowSimulation {
         public var clumpArea: CGFloat = 14
         /// Upper bound on clumps from one disturbance; clumps get bigger instead of more numerous.
         public var maxClumpsPerShed = 350
-        /// Share of a pile that drops when its window moves, however slowly.
-        public var shedBaseFraction: CGFloat = 0.3
-        /// Window speed (points per second) at which the whole pile comes off at once.
-        public var shedFullSpeed: CGFloat = 900
-        /// How much of the window's velocity the falling snow keeps.
-        public var shedVelocityCarry: CGFloat = 0.35
-        public var maxShedSpeed: CGFloat = 1400
+        /// How well settled snow holds on to a window that moves under it. A window moved gently
+        /// keeps all its snow, however far it goes; see `RestingLoad`.
+        public var grip = RestingLoad.Grip()
+        /// How far a window top has to drop away from its snow, beyond what the snow can follow,
+        /// for about two thirds of the pile to be left in the air.
+        public var liftDistance: CGFloat = 40
+        /// Snow slipping along its window top at this speed (points per second) has all of its
+        /// loose snow shaken off in a second.
+        public var looseSpeed: CGFloat = 1500
+        /// The most of a pile that slipping can shake loose, as a share per second.
+        public var maxLooseRate: CGFloat = 1.2
+        /// How widely snow shaken loose is scattered sideways, as a share of the speed it was
+        /// slipping at. A slow slip drops it back where it lay; a violent one sends much of it
+        /// clear of the window.
+        public var looseScatter: CGFloat = 0.25
+        /// Snow shaken loose while slipping this fast (points per second) all tumbles off the front
+        /// of the window. Slower, a share of it drops back on the pile instead. This is what lets
+        /// a good shake clear a window that a quick drag leaves almost untouched.
+        public var clearingSpeed: CGFloat = 900
+        /// The fastest snow leaves a pile, however hard its window was thrown about.
+        public var maxShedSpeed: CGFloat = 900
+        /// The fastest snow leaves a pile upwards. A window stopped dead on its way up tosses its
+        /// snow a hand's breadth into the air, not across the screen.
+        public var maxTossSpeed: CGFloat = 320
 
         public init() {}
     }
@@ -99,8 +128,28 @@ public struct SnowSimulation {
         /// A renderer can redraw at once for these and take its time over slow growth.
         public internal(set) var disturbance = 0
         var exposedColumns: [Range<Int>] = []
+        /// The columns snow can lie on, seen or not.
+        var ledgeColumns: Range<Int> = 0..<0
         var needsRelax = false
         var spillCarry: [Int: CGFloat] = [:]
+        /// Picks the pile's uneven top; kept so the pile can be rebuilt the same when its edge changes length.
+        var seed: UInt64 = 0
+        /// How the edge under the snow is moving. Nil while it is still, which is nearly always.
+        var motion: LedgeMotion?
+        /// The snow as a load carried on that edge.
+        public internal(set) var load = RestingLoad()
+        /// How far the snow has slid along the edge beyond the whole columns already moved, in points.
+        /// The pile's columns say where the snow is to the nearest column; this is the rest.
+        public internal(set) var offset: CGFloat = 0
+        /// Loose snow owed to the air, saved up until it is enough to make a clump.
+        var looseOwed: CGFloat = 0
+        /// Snow a squall has loosened from the top, saved up until it is enough to make a wisp.
+        var skimOwed: CGFloat = 0
+
+        /// Whether the snow is being carried, slid or shaken by a moving window right now.
+        public var isInMotion: Bool { motion != nil }
+        /// How much of the snow is on stretches that can be seen, in square points.
+        public var visibleArea: CGFloat { pile.area(in: exposedColumns) }
     }
 
     /// Tunable while running, except `maxParticles`, which sizes the pool once at creation.
@@ -119,6 +168,7 @@ public struct SnowSimulation {
 
     private var freeSlots: [Int]
     private var impacts: [CGPoint] = []
+    private var strikes: [Strike] = []
     private var ploughRuns = 0
     private var ploughClearedTo: CGFloat = 0
     /// For each surface, the range of heights in which something could land on it: from the edge up to
@@ -129,6 +179,9 @@ public struct SnowSimulation {
     public private(set) var time: CGFloat = 0
     private var spawnBudget: CGFloat = 0
     private var pileTimer: CGFloat = 0
+    /// A thaw under way: how many seconds of it are left, and how long it takes in all.
+    private var thawLeft: CGFloat = 0
+    private var thawDuration: CGFloat = 0
 
     private static let sideMargin: CGFloat = 80
     /// Typical flake fall speed, used to estimate how long a flake stays in the air.
@@ -175,6 +228,8 @@ public struct SnowSimulation {
         spawnBudget = 0
         plough = nil
         impacts.removeAll()
+        strikes.removeAll()
+        thawLeft = 0
     }
 
     /// Fills the air with flakes at random heights so the screen is not empty when the effect starts.
@@ -189,45 +244,53 @@ public struct SnowSimulation {
 
     /// Replaces the surfaces snow can land on.
     ///
-    /// Piles react to what happened to their surface: a surface that is gone
-    /// drops all its snow, one that moved drops a share that grows with speed,
-    /// and stretches newly covered by another window drop theirs.
+    /// Settled snow is a real thing lying on its edge, and what happens to it follows from what
+    /// happened to the edge:
+    ///
+    /// - An edge that moved carries its snow with it. Nothing falls because a window moved; it
+    ///   falls only if the window was jerked harder than the snow can hold on (see `carryPiles`).
+    /// - An edge that changed length keeps the snow that still has edge under it, exactly where it was.
+    /// - A stretch covered by another window keeps its snow too, out of sight, until it shows again.
+    /// - An edge that is gone drops all of its snow from where it was.
     ///
     /// - Parameter velocities: Speed of each moved surface in points per second, scene coordinates.
     public mutating func setSurfaces(_ newSurfaces: [Surface], velocities: [Surface.Owner: CGVector] = [:]) {
         var incoming: [Surface.Owner: Surface] = [:]
         for surface in newSurfaces { incoming[surface.owner] = surface }
 
+        // Edges that came up the screen may have come up under snow that was falling.
+        var raised: [(surface: Surface, from: CGFloat)] = []
+        for old in surfaces {
+            if let new = incoming[old.owner], new.y - old.y > 0.5 { raised.append((new, old.y)) }
+        }
+
         for owner in Array(piles.keys) {
             guard var state = piles.removeValue(forKey: owner) else { continue }
 
             guard let surface = incoming[owner] else {
-                shed(&state, owner: owner, fraction: 1, columns: nil, velocity: .zero)
+                // Snow that was out of sight behind another window goes unseen.
+                shed(&state, owner: owner, fraction: 1, columns: state.exposedColumns)
                 continue
             }
 
             let previous = state.surface
             let moved = abs(surface.originX - previous.originX) > 0.5 || abs(surface.y - previous.y) > 0.5
             let resized = abs(surface.width - previous.width) > 0.5
+            state.surface = surface
 
-            if moved || resized {
-                let velocity = velocities[owner] ?? .zero
-                let speed = hypot(velocity.dx, velocity.dy)
-                let fraction = resized
-                    ? 1
-                    : min(1, configuration.shedBaseFraction + speed / configuration.shedFullSpeed)
-                // Clumps start where the pile was; what is left rides along with the window.
-                shed(&state, owner: owner, fraction: fraction, columns: nil, velocity: velocity)
-                if resized {
-                    state.pile = SnowPile(width: surface.width, configuration: state.pile.configuration, seed: rng.next())
-                    state.spillCarry.removeAll()
-                }
+            if resized { refit(&state, from: previous) }
+            state.ledgeColumns = Self.ledgeColumns(of: surface, in: state.pile)
+            state.exposedColumns = Self.exposedColumns(of: surface, in: state.pile)
+
+            if moved || resized, case .window = owner {
+                var measured = velocities[owner] ?? .zero
+                // An edge that only changed length did not move sideways under its snow.
+                if resized { measured.dx = 0 }
+                var motion = state.motion ?? LedgeMotion(at: time)
+                motion.read(measured, at: time)
+                state.motion = motion
             }
 
-            state.surface = surface
-            state.exposedColumns = Self.exposedColumns(of: surface, in: state.pile)
-            let hidden = Self.complement(of: state.exposedColumns, count: state.pile.columnCount)
-            shed(&state, owner: owner, fraction: 1, columns: hidden, velocity: .zero)
             state.needsRelax = true
             state.revision += 1
             if moved || resized || surface.exposed != previous.exposed {
@@ -238,11 +301,57 @@ public struct SnowSimulation {
 
         surfaces = newSurfaces
         updateLandingBands()
+        for edge in raised { catchSnow(on: edge.surface, raisedFrom: edge.from) }
     }
 
     private mutating func updateLandingBands() {
-        landingBands = surfaces.map { surface in
+        // An edge with nothing showing cannot be landed on.
+        landingBands = surfaces.filter { !$0.exposed.isEmpty }.map { surface in
             surface.y...(surface.y + pileConfiguration(for: surface.owner).maxHeight)
+        }
+    }
+
+    /// The edge under a pile changed length, or its left end moved. The snow stays where it is on
+    /// the screen, and what is left with no edge under it falls.
+    private mutating func refit(_ state: inout PileState, from previous: Surface) {
+        let surface = state.surface
+        let width = state.pile.configuration.columnWidth
+        // To stay put on the screen the snow moves along the columns, against the way the left end went.
+        let total = state.offset - (surface.originX - previous.originX)
+        let columns = Int((total / width).rounded())
+        state.offset = total - CGFloat(columns) * width
+
+        let support = surface.support
+        let result = state.pile.refitted(
+            toWidth: surface.width,
+            movedBy: columns,
+            keeping: (support.lowerBound - surface.originX)...(support.upperBound - surface.originX),
+            seed: state.seed,
+            clumpArea: clumpArea(for: state.pile.totalArea)
+        )
+        state.pile = result.pile
+        state.spillCarry.removeAll()
+        release(result.fallen, from: surface, velocity: .zero, ignoring: surface.owner)
+    }
+
+    /// A ledge that comes up under falling snow catches it. Stepping only notices a clump crossing
+    /// an edge that stays where it is, so an edge that has just moved up past one is checked here.
+    private mutating func catchSnow(on surface: Surface, raisedFrom oldY: CGFloat) {
+        guard !surface.exposed.isEmpty else { return }
+        let owner = surface.owner
+        let limit = pileConfiguration(for: owner).maxHeight
+
+        for slot in particles.indices where particles[slot].isAlive && particles[slot].kind == .clump {
+            let particle = particles[slot]
+            let x = particle.position.x
+            let y = particle.position.y
+            guard y >= oldY - 1, y <= surface.y + limit, particle.ignoredOwner != owner,
+                  let stretch = surface.exposed.first(where: { $0.contains(x) }) else { continue }
+            // It was above the edge, and the top of the snow is now above it. The top is read
+            // afresh for each clump: the pile grows as it takes them in.
+            let depth = piles[owner]?.pile.height(atLocalX: x - surface.originX) ?? 0
+            guard y <= surface.y + depth else { continue }
+            if settle(particle, on: surface, stretch: stretch) { kill(slot) }
         }
     }
 
@@ -321,6 +430,9 @@ public struct SnowSimulation {
         }
         for slot in bursting { burst(slot) }
         advancePlough()
+        carryPiles(dt)
+        blowPiles(dt)
+        thawPiles(dt)
 
         pileTimer += dt
         if pileTimer >= Self.pileInterval {
@@ -369,12 +481,32 @@ public struct SnowSimulation {
         return impacts
     }
 
+    /// A thrown snowball arriving where it was aimed.
+    public struct Strike: Equatable, Sendable {
+        public var point: CGPoint
+        /// How fast it was going as it arrived, in points per second.
+        public var velocity: CGVector
+        public var radius: CGFloat
+    }
+
+    /// The thrown snowballs that have arrived since this was last asked, so that whatever stands
+    /// where one came down can be knocked by it.
+    public mutating func drainStrikes() -> [Strike] {
+        defer { strikes.removeAll() }
+        return strikes
+    }
+
     private mutating func burst(_ slot: Int) {
         let snowball = particles[slot]
         let center = Motion(configuration: configuration)
             .position(of: snowball, at: snowball.birthTime + snowball.lifetime)
         kill(slot)
         impacts.append(center)
+        strikes.append(Strike(
+            point: center,
+            velocity: CGVector(dx: snowball.velocity.dx, dy: snowball.velocity.dy - snowball.gravity * snowball.lifetime),
+            radius: snowball.diameter / 2
+        ))
 
         // Loose snow flies outward and mostly upward, then falls and settles like any other.
         let pieces = 12
@@ -388,6 +520,93 @@ public struct SnowSimulation {
                 ignoring: nil
             )
         }
+    }
+
+    // MARK: - Loose snow
+
+    /// Throws loose snow into the air at a spot, as a snowball breaking there does. It falls and
+    /// settles like any other snow, on that edge or whatever else it comes down on.
+    ///
+    /// - Parameters:
+    ///   - area: How much snow, in square points.
+    ///   - pieces: The lumps it flies out in; see `SnowballBurst.pieces`.
+    ///   - mark: Whether the spot is reported by `drainImpacts()`, for a renderer to leave a mark.
+    public mutating func scatter(area: CGFloat, at point: CGPoint, pieces: [SnowballBurst.Piece], mark: Bool = true) {
+        if mark { impacts.append(point) }
+        guard area > 0 else { return }
+        for piece in pieces {
+            spawnClump(
+                at: CGPoint(x: point.x + piece.offset.x, y: point.y + piece.offset.y),
+                velocity: piece.velocity,
+                area: area * piece.share,
+                ignoring: nil
+            )
+        }
+    }
+
+    /// Knocks a share of the snow on a stretch of an edge into the air, as something heavy landing
+    /// on it does. It is thrown up and outwards from the middle of the stretch and comes down
+    /// again round about.
+    ///
+    /// - Parameters:
+    ///   - stretch: In scene coordinates along the edge.
+    ///   - speed: About how fast the snow is thrown, in points per second.
+    /// - Returns: The area of snow knocked up, in square points.
+    @discardableResult
+    public mutating func kickUp(
+        from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat
+    ) -> CGFloat {
+        guard share > 0, var state = piles[owner] else { return 0 }
+        let origin = state.surface.originX
+        let columns = state.pile.columnRange(forLocalRange: (stretch.lowerBound - origin)...(stretch.upperBound - origin))
+        let reached = state.exposedColumns.map { $0.clamped(to: columns) }.filter { !$0.isEmpty }
+        let area = state.pile.area(in: reached) * min(share, 1)
+        guard area >= configuration.clumpArea * 0.5 else { return 0 }
+
+        let clumps = state.pile.shed(fraction: share, in: reached, clumpArea: clumpArea(for: area))
+        let middle = (stretch.lowerBound + stretch.upperBound) / 2
+        for clump in clumps {
+            let x = origin + clump.localX
+            let outward: CGFloat = x >= middle ? 1 : -1
+            spawnClump(
+                at: CGPoint(x: x, y: state.surface.y + clump.height + 1),
+                velocity: CGVector(
+                    dx: outward * speed * .random(in: 0.25...0.9, using: &rng),
+                    dy: speed * .random(in: 0.35...0.85, using: &rng)
+                ),
+                area: clump.area,
+                ignoring: nil
+            )
+        }
+        state.revision += 1
+        state.disturbance += 1
+        state.needsRelax = true
+        piles[owner] = state
+        return area
+    }
+
+    // MARK: - Gathering snow
+
+    /// Takes the snow off a stretch of a pile, as a rolling snowball gathers it up. The snow either
+    /// side then slumps into the track it leaves.
+    ///
+    /// - Parameter stretch: The stretch to clear, in scene coordinates along the surface.
+    /// - Returns: The area of snow taken, in square points.
+    @discardableResult
+    public mutating func scoop(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>) -> CGFloat {
+        guard var state = piles[owner] else { return 0 }
+        let origin = state.surface.originX
+        let columns = state.pile.columnRange(forLocalRange: (stretch.lowerBound - origin)...(stretch.upperBound - origin))
+        guard !columns.isEmpty else { return 0 }
+        let taken = state.pile.area(in: [columns])
+        guard taken > 0.01 else { return 0 }
+
+        _ = state.pile.shed(fraction: 1, in: [columns], clumpArea: max(taken, 1))
+        state.revision += 1
+        state.disturbance += 1
+        state.needsRelax = true
+        piles[owner] = state
+        return taken
     }
 
     // MARK: - Snowplough
@@ -556,7 +775,7 @@ public struct SnowSimulation {
         let drag: CGFloat
 
         init(configuration: Configuration) {
-            wind = Wind(base: configuration.baseWind)
+            wind = Wind(base: configuration.baseWind, squall: configuration.squall)
             gravity = configuration.gravity
             drag = configuration.clumpDrag
         }
@@ -617,7 +836,7 @@ public struct SnowSimulation {
         // Feed flakes in at the rate that keeps `target` of them in the air. In a strong wind they
         // are blown off the far side sooner, so more are needed.
         let meanLifetime = size.height / Self.meanFallSpeed
-        let sideShare = Wind.sideEntryShare(drift: configuration.baseWind, fallSpeed: Self.meanFallSpeed, size: size)
+        let sideShare = Wind.sideEntryShare(drift: driftNow, fallSpeed: Self.meanFallSpeed, size: size)
         spawnBudget += CGFloat(target) / meanLifetime * (1.25 + 1.5 * sideShare) * dt
         spawnBudget = min(spawnBudget, 40)
         while spawnBudget >= 1 {
@@ -645,11 +864,12 @@ public struct SnowSimulation {
         particle.swayPhase = .random(in: 0...(2 * .pi), using: &rng)
         particle.swayRate = .random(in: 0.8...2.2, using: &rng)
         particle.swayAmplitude = .random(in: 6...22, using: &rng)
-        let sideShare = Wind.sideEntryShare(drift: configuration.baseWind, fallSpeed: Self.meanFallSpeed, size: size)
+        let drift = driftNow
+        let sideShare = Wind.sideEntryShare(drift: drift, fallSpeed: Self.meanFallSpeed, size: size)
         if !scattered, CGFloat.random(in: 0..<1, using: &rng) < sideShare {
             // Blown in from the upwind edge, at any height.
             particle.position = CGPoint(
-                x: configuration.baseWind > 0 ? -diameter : size.width + diameter,
+                x: drift > 0 ? -diameter : size.width + diameter,
                 y: .random(in: 0...max(size.height, 1), using: &rng)
             )
         } else {
@@ -666,9 +886,20 @@ public struct SnowSimulation {
         flakeCount += 1
     }
 
-    /// Changes the steady wind. Flakes in the air carry on from exactly where they are, on a new course.
-    public mutating func setWind(_ base: CGFloat) {
-        guard base != configuration.baseWind else { return }
+    /// What the squalls are adding to the wind at this moment, in points per second: 0 between them.
+    public var squallNow: CGFloat {
+        Wind(base: configuration.baseWind, gustiness: 0, squall: configuration.squall).squallSpeed(at: time)
+    }
+
+    /// The steady wind and the squall of the moment together, in points per second: what decides
+    /// which side of the screen snow is blowing in from.
+    private var driftNow: CGFloat { configuration.baseWind + squallNow }
+
+    /// Changes the steady wind, and how hard it blows in a squall. Flakes in the air carry on from
+    /// exactly where they are, on a new course.
+    public mutating func setWind(_ base: CGFloat, squall: CGFloat? = nil) {
+        let squall = max(squall ?? configuration.squall, 0)
+        guard base != configuration.baseWind || squall != configuration.squall else { return }
         for slot in particles.indices where particles[slot].isAlive && particles[slot].kind == .flake {
             // A path is fixed by where and when it started, so start a fresh one from here.
             let age = time - particles[slot].birthTime
@@ -679,6 +910,7 @@ public struct SnowSimulation {
             particles[slot].generation &+= 1
         }
         configuration.baseWind = base
+        configuration.squall = squall
     }
 
     private mutating func spawnClump(at position: CGPoint, velocity: CGVector, area: CGFloat, ignoring owner: Surface.Owner?) {
@@ -726,7 +958,11 @@ public struct SnowSimulation {
 
             let depth = piles[surface.owner]?.pile.height(atLocalX: x - surface.originX) ?? 0
             let landingY = surface.y + depth
-            guard previousY >= landingY, y <= landingY else { continue }
+            guard y <= landingY else { continue }
+            // A flake has to come down through the top of the snow. A clump only has to reach it:
+            // when a lot of snow comes down together the pile rises to meet the last of it, and
+            // that must settle on top, not fall through.
+            guard previousY >= landingY || particle.kind == .clump else { continue }
             crossed.append((surface, stretch, landingY))
         }
 
@@ -744,28 +980,42 @@ public struct SnowSimulation {
                 continue
             }
 
-            if piles[owner] == nil {
-                piles[owner] = makePileState(for: hit.surface)
-            }
-            let origin = hit.surface.originX
-            let columns = piles[owner]!.pile.columnRange(
-                forLocalRange: (hit.stretch.lowerBound - origin)...(hit.stretch.upperBound - origin)
-            )
-            let area = particle.area * (Self.catchesEverything(owner) ? configuration.groundAreaFactor : 1)
-            guard piles[owner]!.pile.deposit(area: area, atLocalX: x - origin, within: columns) else {
-                continue // Full here; keep falling.
-            }
-            piles[owner]!.needsRelax = true
-            piles[owner]!.revision += 1
-            return true
+            if settle(particle, on: hit.surface, stretch: hit.stretch) { return true }
+            // Full here; keep falling.
         }
         return false
     }
 
+    /// Adds a particle's snow to the pile on `surface`, within one visible stretch of it.
+    /// - Returns: False if the pile is full where the particle came down.
+    private mutating func settle(_ particle: SnowParticle, on surface: Surface, stretch: ClosedRange<CGFloat>) -> Bool {
+        let owner = surface.owner
+        if piles[owner] == nil {
+            piles[owner] = makePileState(for: surface)
+        }
+        let origin = surface.originX
+        let columns = piles[owner]!.pile.columnRange(
+            forLocalRange: (stretch.lowerBound - origin)...(stretch.upperBound - origin)
+        )
+        let area = particle.area * (Self.catchesEverything(owner) ? configuration.groundAreaFactor : 1)
+        guard piles[owner]!.pile.deposit(area: area, atLocalX: particle.position.x - origin, within: columns) else {
+            return false
+        }
+        piles[owner]!.needsRelax = true
+        piles[owner]!.revision += 1
+        // Snow coming back down on a window after being thrown off is seen to land straight away.
+        if particle.kind == .clump, case .window = owner { piles[owner]!.disturbance += 1 }
+        return true
+    }
+
     private mutating func makePileState(for surface: Surface) -> PileState {
-        let pile = SnowPile(width: surface.width, configuration: pileConfiguration(for: surface.owner), seed: rng.next())
+        let seed = rng.next()
+        let pile = SnowPile(width: surface.width, configuration: pileConfiguration(for: surface.owner), seed: seed)
         var state = PileState(surface: surface, pile: pile)
+        state.seed = seed
+        state.load = RestingLoad(grip: configuration.grip)
         state.exposedColumns = Self.exposedColumns(of: surface, in: pile)
+        state.ledgeColumns = Self.ledgeColumns(of: surface, in: pile)
         return state
     }
 
@@ -776,7 +1026,7 @@ public struct SnowSimulation {
             guard var state = piles.removeValue(forKey: owner) else { continue }
             // Behind a snowplough's blade the surface stays clear: snow ahead of it may not slump back.
             let settling = Self.removing(ploughedColumns(of: owner, in: state), from: state.exposedColumns)
-            let result = state.pile.relax(exposed: settling)
+            let result = state.pile.relax(exposed: settling, open: state.ledgeColumns)
 
             for spill in result.spills {
                 let carried = state.spillCarry[spill.column, default: 0] + spill.area
@@ -810,47 +1060,288 @@ public struct SnowSimulation {
     }
 
     /// Turns part of a pile into falling clumps, starting from where the pile currently sits.
+    /// They do not land back on the edge they came from.
     private mutating func shed(
         _ state: inout PileState,
         owner: Surface.Owner,
         fraction: CGFloat,
-        columns: [Range<Int>]?,
-        velocity: CGVector
+        columns: [Range<Int>]
     ) {
-        let ranges = columns ?? [0..<state.pile.columnCount]
-        let area = state.pile.area(in: ranges) * fraction
+        let area = state.pile.area(in: columns) * fraction
         guard area > 0.01 else { return }
+        let clumps = state.pile.shed(fraction: fraction, in: columns, clumpArea: clumpArea(for: area))
+        release(clumps, from: state.surface, velocity: .zero, ignoring: owner)
+    }
 
-        let clumpArea = max(configuration.clumpArea, area / CGFloat(configuration.maxClumpsPerShed))
-        let clumps = state.pile.shed(fraction: fraction, in: ranges, clumpArea: clumpArea)
+    /// How big to make the clumps when `area` square points of snow leave a pile: the usual size,
+    /// or bigger when there is so much that the usual size would be too many clumps, or when there
+    /// is little room left for more particles.
+    private func clumpArea(for area: CGFloat) -> CGFloat {
+        let room = max(1, min(configuration.maxClumpsPerShed, freeSlots.count / 2))
+        return max(configuration.clumpArea, area / CGFloat(room))
+    }
 
-        var carried = CGVector(
-            dx: velocity.dx * configuration.shedVelocityCarry,
-            dy: velocity.dy * configuration.shedVelocityCarry
-        )
+    /// Sets snow taken off a pile falling, from where it was.
+    ///
+    /// - Parameters:
+    ///   - velocity: What the snow was doing when it came away. Each clump gets this, give or take.
+    ///   - kick: Extra upward speed, for snow that was shaken loose.
+    ///   - scatter: The most sideways speed each clump gains or loses, at random.
+    ///   - owner: An edge the clumps must not land on. Nil lets them come back down on the edge
+    ///     they left, if it is still under them.
+    private mutating func release(
+        _ clumps: [SnowPile.Clump],
+        from surface: Surface,
+        velocity: CGVector,
+        kick: ClosedRange<CGFloat> = -10...40,
+        scatter: CGFloat = 25,
+        ignoring owner: Surface.Owner?
+    ) {
+        var carried = velocity
         let speed = hypot(carried.dx, carried.dy)
         if speed > configuration.maxShedSpeed {
             let scale = configuration.maxShedSpeed / speed
             carried.dx *= scale
             carried.dy *= scale
         }
+        carried.dy = min(carried.dy, configuration.maxTossSpeed)
 
         for clump in clumps {
             let position = CGPoint(
-                x: state.surface.originX + clump.localX + .random(in: -2...2, using: &rng),
-                y: state.surface.y + clump.height + .random(in: 0...1.5, using: &rng)
+                x: surface.originX + clump.localX + .random(in: -2...2, using: &rng),
+                y: surface.y + clump.height + .random(in: 0...1.5, using: &rng)
             )
-            let spread = CGFloat.random(in: 0.6...1.1, using: &rng)
+            let spread = CGFloat.random(in: 0.85...1.1, using: &rng)
             spawnClump(
                 at: position,
                 velocity: CGVector(
-                    dx: carried.dx * spread + .random(in: -25...25, using: &rng),
-                    dy: carried.dy * spread + .random(in: -10...40, using: &rng)
+                    dx: carried.dx * spread + .random(in: -scatter...scatter, using: &rng),
+                    dy: carried.dy * spread + .random(in: kick, using: &rng)
                 ),
                 area: clump.area,
                 ignoring: owner
             )
         }
+    }
+
+    // MARK: - Snow on a moving window
+
+    /// Carries the snow on every window top that is moving, or was a moment ago.
+    ///
+    /// A pile rides on its window by friction. While the window is moved gently nothing happens to
+    /// the snow at all. Jerked harder than the snow can hold on, the pile slides along the edge
+    /// the other way and what reaches the end goes over it; slipping also shakes some loose snow
+    /// into the air. A window top that drops away faster than snow can follow leaves part of its
+    /// pile hanging, to fall after it. All of that snow can come back down on the same window.
+    private mutating func carryPiles(_ dt: CGFloat) {
+        for owner in Array(piles.keys) where piles[owner]!.motion != nil {
+            guard var state = piles.removeValue(forKey: owner), var motion = state.motion else { continue }
+            let step = state.load.advance(by: dt, to: time, on: &motion)
+            var changed = false
+
+            if step.slide != 0, slide(&state, by: step.slide) { changed = true }
+
+            if step.slipSpeed > 1 {
+                let rate = min(configuration.maxLooseRate, step.slipSpeed / max(configuration.looseSpeed, 1))
+                state.looseOwed += state.pile.area(in: state.exposedColumns) * rate * dt
+                // Flung up from the snow as it goes, and scattered the harder it is slipping.
+                let flung = CGVector(dx: state.load.velocity.dx, dy: motion.velocity.dy)
+                if loosen(&state, velocity: flung, slipSpeed: step.slipSpeed) { changed = true }
+            } else {
+                state.looseOwed = 0
+            }
+
+            if step.separation > 0 {
+                let share = min(1, step.separation * dt / max(configuration.liftDistance, 1))
+                if lift(&state, share: share) { changed = true }
+            }
+
+            if changed {
+                state.revision += 1
+                state.disturbance += 1
+                state.needsRelax = true
+            }
+            state.motion = (motion.isAtRest && state.load.isAtRest) ? nil : motion
+            piles[owner] = state
+        }
+    }
+
+    /// Slides a pile along its edge by `distance` points. What goes past either end falls from there.
+    /// - Returns: Whether the pile changed.
+    private mutating func slide(_ state: inout PileState, by distance: CGFloat) -> Bool {
+        let width = state.pile.configuration.columnWidth
+        let total = state.offset + distance
+        let columns = Int((total / width).rounded())
+        state.offset = total - CGFloat(columns) * width
+        guard columns != 0, !state.pile.isEmpty else { return false }
+
+        // The columns about to go over the end, to size the clumps they break into.
+        let ledge = state.ledgeColumns
+        let leaving = columns > 0
+            ? max(ledge.lowerBound, ledge.upperBound - columns)..<ledge.upperBound
+            : ledge.lowerBound..<min(ledge.upperBound, ledge.lowerBound - columns)
+        let size = clumpArea(for: state.pile.area(in: [leaving]))
+        let fallen = state.pile.shift(by: columns, keeping: ledge, clumpArea: size)
+
+        // It goes over the end at the speed the snow was sliding, not the speed of the window.
+        let velocity = CGVector(dx: state.load.velocity.dx, dy: state.motion?.velocity.dy ?? 0)
+        release(fallen, from: state.surface, velocity: velocity, ignoring: nil)
+        return true
+    }
+
+    /// Shakes the loose snow a pile owes into the air, once there is enough of it to make a clump.
+    /// - Returns: Whether the pile changed.
+    private mutating func loosen(_ state: inout PileState, velocity: CGVector, slipSpeed: CGFloat) -> Bool {
+        let area = state.pile.area(in: state.exposedColumns)
+        guard area > 0.01 else {
+            state.looseOwed = 0
+            return false
+        }
+        guard state.looseOwed >= configuration.clumpArea else { return false }
+        let share = min(1, state.looseOwed / area)
+        state.looseOwed = 0
+        let clumps = state.pile.shed(fraction: share, in: state.exposedColumns, clumpArea: clumpArea(for: area * share))
+
+        // The harder the snow is slipping, the more of what is shaken loose goes over the front of
+        // the window and is gone. The rest comes back down on the pile, if it is still underneath.
+        let clearing = min(1, slipSpeed / max(configuration.clearingSpeed, 1))
+        var gone: [SnowPile.Clump] = []
+        var staying: [SnowPile.Clump] = []
+        for clump in clumps {
+            if CGFloat.random(in: 0..<1, using: &rng) < clearing { gone.append(clump) } else { staying.append(clump) }
+        }
+        let scatter = max(25, slipSpeed * configuration.looseScatter)
+        let owner = state.surface.owner
+        release(gone, from: state.surface, velocity: velocity, kick: 50...170, scatter: scatter, ignoring: owner)
+        release(staying, from: state.surface, velocity: velocity, kick: 50...170, scatter: scatter, ignoring: nil)
+        return !clumps.isEmpty
+    }
+
+    /// Leaves a share of a pile in the air, where the window top dropped away from it.
+    /// - Returns: Whether the pile changed.
+    private mutating func lift(_ state: inout PileState, share: CGFloat) -> Bool {
+        let area = state.pile.area(in: state.exposedColumns) * share
+        guard area >= configuration.clumpArea * 0.5 else { return false }
+        let clumps = state.pile.shed(fraction: share, in: state.exposedColumns, clumpArea: clumpArea(for: area))
+        // It keeps the speed the snow had, which is slower downward than the window's.
+        release(clumps, from: state.surface, velocity: state.load.velocity, kick: -8...8, ignoring: nil)
+        return !clumps.isEmpty
+    }
+
+    // MARK: - Wind and thaw
+
+    /// While a squall blows, it carries snow off the tops of the piles on windows, downwind and
+    /// clear of the window. Only what stands above the sheltered depth goes, so a squall trims a
+    /// deep pile and leaves a shallow one alone. The ground and the Dock are in the lee of everything.
+    private mutating func blowPiles(_ dt: CGFloat) {
+        guard configuration.squall > 0, !piles.isEmpty else { return }
+        let gust = squallNow
+        let strength = abs(gust) / configuration.squall
+        guard strength > configuration.skimThreshold else { return }
+        let force = (strength - configuration.skimThreshold) / max(1 - configuration.skimThreshold, 0.01)
+        let downwind: CGFloat = gust > 0 ? 1 : -1
+
+        for owner in Array(piles.keys) {
+            // Snow on a window that is itself being thrown about has other things happening to it.
+            guard case .window = owner, var state = piles[owner], state.motion == nil else { continue }
+            let depth = state.pile.configuration.maxHeight * configuration.skimDepth
+            let loose = state.pile.area(above: depth, in: state.exposedColumns)
+            guard loose > 0.5 else {
+                if state.skimOwed != 0 {
+                    state.skimOwed = 0
+                    piles[owner] = state
+                }
+                continue
+            }
+            state.skimOwed += loose * configuration.skimRate * force * dt
+            guard state.skimOwed >= configuration.skimClumpArea else {
+                piles[owner] = state
+                continue
+            }
+            let share = min(1, state.skimOwed / loose)
+            state.skimOwed = 0
+            let wisps = state.pile.skim(
+                above: depth, share: share, in: state.exposedColumns,
+                clumpArea: max(configuration.skimClumpArea, clumpArea(for: loose * share))
+            )
+            for wisp in wisps {
+                spawnClump(
+                    at: CGPoint(x: state.surface.originX + wisp.localX, y: state.surface.y + wisp.height + 1),
+                    velocity: CGVector(
+                        dx: downwind * (abs(gust) * .random(in: 0.9...1.6, using: &rng) + .random(in: 20...60, using: &rng)),
+                        dy: .random(in: 25...95, using: &rng)
+                    ),
+                    area: wisp.area,
+                    ignoring: owner
+                )
+            }
+            if !wisps.isEmpty {
+                state.revision += 1
+                state.disturbance += 1
+                state.needsRelax = true
+            }
+            piles[owner] = state
+        }
+    }
+
+    /// Whether settled snow is melting away just now.
+    public var isThawing: Bool { thawLeft > 0 }
+
+    /// Melts away everything that has settled, on windows, the Dock and the ground alike, over
+    /// `seconds`. Snow in the air is left falling, and starts to settle again afterwards.
+    public mutating func thawSettled(over seconds: CGFloat = 1.6) {
+        thawDuration = max(seconds, 0.05)
+        thawLeft = thawDuration
+    }
+
+    private mutating func thawPiles(_ dt: CGFloat) {
+        guard thawLeft > 0 else { return }
+        let part = min(dt, thawLeft)
+        thawLeft -= part
+        let isLast = thawLeft <= 0.0001
+        if isLast { thawLeft = 0 }
+        for owner in Array(piles.keys) {
+            guard var state = piles[owner] else { continue }
+            // The same depth goes everywhere in each moment, so the deepest snow is the last to go.
+            let depth = isLast ? .infinity : state.pile.configuration.maxHeight * 1.2 * part / thawDuration
+            guard state.pile.melt(by: depth) > 0 else { continue }
+            state.revision += 1
+            state.disturbance += 1
+            if isLast {
+                state.spillCarry.removeAll()
+                state.looseOwed = 0
+                state.skimOwed = 0
+            }
+            piles[owner] = state
+        }
+    }
+
+    /// Testing aid: lays snow `depth` points deep along every visible stretch of every window top,
+    /// to save waiting for it to fall.
+    public mutating func layDown(depth: CGFloat) {
+        for surface in surfaces {
+            guard case .window = surface.owner, !surface.exposed.isEmpty else { continue }
+            var state = piles[surface.owner] ?? makePileState(for: surface)
+            let width = state.pile.configuration.columnWidth
+            for columns in state.exposedColumns {
+                for column in columns {
+                    let room = depth - state.pile.heights[column]
+                    guard room > 0 else { continue }
+                    _ = state.pile.deposit(
+                        area: room * width, atLocalX: (CGFloat(column) + 0.5) * width, within: column..<(column + 1)
+                    )
+                }
+            }
+            state.revision += 1
+            state.disturbance += 1
+            state.needsRelax = true
+            piles[surface.owner] = state
+        }
+    }
+
+    private static func ledgeColumns(of surface: Surface, in pile: SnowPile) -> Range<Int> {
+        let support = surface.support
+        return pile.columnRange(forLocalRange: (support.lowerBound - surface.originX)...(support.upperBound - surface.originX))
     }
 
     private static func exposedColumns(of surface: Surface, in pile: SnowPile) -> [Range<Int>] {

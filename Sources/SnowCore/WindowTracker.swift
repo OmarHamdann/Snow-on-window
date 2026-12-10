@@ -8,7 +8,9 @@ import Foundation
 /// times a second and reads the list when something suggests it may have
 /// changed:
 ///
-/// - a mouse button is down or was just released (windows are dragged, resized and closed with the mouse),
+/// - a mouse button is down or was just released (windows are dragged, resized and closed with the
+///   mouse); while it is down the tracker wakes 30 times a second, so that the first movement of a
+///   drag is seen as soon as any later one,
 /// - a change was seen a moment ago (reads then run at 30 Hz to follow a drag closely),
 /// - the app was told something happened (`noteActivity()`), or
 /// - half a second has passed, which catches everything else, such as a window closed from the keyboard.
@@ -69,6 +71,8 @@ public final class WindowTracker {
     private var timer: Timer?
     private var lastPollTime: TimeInterval?
     private var lastInteraction: TimeInterval?
+    /// Whether a mouse button was down at the last wake-up.
+    private var isButtonDown = false
     private var activeUntil: TimeInterval = 0
 
     /// - Parameters:
@@ -122,7 +126,9 @@ public final class WindowTracker {
 
     /// The interval the next wake-up will be scheduled with.
     public var currentInterval: TimeInterval {
-        clock() < activeUntil ? configuration.activeInterval : configuration.tickInterval
+        // A held button may be the start of a drag. What lies on the window should leave with it,
+        // not a twelfth of a second later.
+        isButtonDown || clock() < activeUntil ? configuration.activeInterval : configuration.tickInterval
     }
 
     /// One wake-up. Reads the window list only if there is a reason to.
@@ -130,7 +136,8 @@ public final class WindowTracker {
     @discardableResult
     public func tick() -> Bool {
         let now = clock()
-        if isUserInteracting() { lastInteraction = now }
+        isButtonDown = isUserInteracting()
+        if isButtonDown { lastInteraction = now }
 
         let interacting = lastInteraction.map { now - $0 <= configuration.interactionLinger } ?? false
         let changing = now < activeUntil

@@ -11,9 +11,38 @@ import SnowCore
 /// - `SNOWDRIFT_TOGGLE_TIMES=5,9` flips the On/Off setting at those times, as the menu item would.
 /// - `SNOWDRIFT_SWITCH=6:leaves,12:wind=0.8,15:intensity=2,20:screens=off` changes settings at those
 ///   times, as the menu would.
+///   Also `snowman` (builds one), `snowman=drop@700x400` (carries the first one there and lets go),
+///   `snowmen=list`, `pointer=400x300` and `pointer=off` (a stand-in pointer), `trigger=lightning`,
+///   `trigger=meteor`; the full list is beside the parser in `OverlayManager`.
+///   For snowballs and snowmen: `roll=at@700x400` (a snowball that lands on whatever is below
+///   there), `size=20`, `bowl=600` (sets the newest one rolling), `throw=700x600`, `roll=drop@120`,
+///   `roll=stack`, `knock=3` (sets the first snowman rocking; 9 puts it over), `snowmen=hit` and
+///   `snowmen=hitmap` (where a click would land on each piece and where it would pass through).
+///   For keyboard shortcuts: `shortcut=throwSnowball@700x400` (does what that shortcut does, with
+///   the pointer there; the names are those of `ShortcutAction`), `hotkeys` (says which
+///   combinations macOS let the app register) and `hotkey=rollSnowball` (as if its keys had been
+///   pressed). No key is ever pressed or read by any of these.
+///   For what lies on windows: `mouse=down` and `mouse=up` (as if a button were held, so a window
+///   moved by a script is followed as closely as a drag), `snow=lay@14` (snow that deep on every
+///   window top; with leaves or petals, that many of them), `piles=list`, `watch=1234` (120 lines
+///   a second to standard error about what lies on the window with that number: where it is drawn,
+///   where the window is known to be, how much there is) and `watch=off`, `hidden=on` and
+///   `hidden=off` (as if the weather were covered, as it is while Mission Control is showing).
 ///   Also `language=ar` (or `en`, `system`), `menu` (prints the menu as text), `settings` (opens the
 ///   settings window), `settings=close`, and `settings=shot` (saves a picture of the settings window
 ///   in the snapshot folder without showing it).
+///   For version 2: `scene=blizzard` (the names are those of `WeatherScene`), `gusts=on` and
+///   `gusts=off`, `trigger=squall` (brings a squall on now, in rain and hail; in snow, leaves and
+///   petals the first one comes nineteen seconds after the weather starts),
+///   `rhythm=seasons` (the names are those of `WeatherRhythm`), `forecast` (changes the weather
+///   now, as it would when next due), `forecast=1@22` (the same, as if it were January at ten at
+///   night) and `weather` (says what the weather is set to).
+///   For penguins: `penguin=add` and `penguin=add@700x500` (one drops in), `penguins=list`,
+///   `penguins=clear`, `penguin=drop@700x400` (carries the first one there and lets go),
+///   `penguin=throw@600x300`, `penguin=walk@900`, `penguin=knock@400` (a snowball going that fast
+///   hits the first one), `penguin=poke` (clicks it), `penguins=near` (for three seconds, as though
+///   the pointer were beside each one), `penguins=hit` (where a click would land on each one and
+///   where it would pass through) and `penguins=shot` (a picture of each in the snapshot folder).
 /// - `SNOWDRIFT_WALLPAPER_DRY_RUN=1` (read by `WallpaperManager`) paints and saves wallpapers and decides
 ///   what to show, but never changes the real desktop picture; it prints what it would have done.
 /// - `SNOWDRIFT_SUPPORT_DIR=/some/folder` (read by `WallpaperManager`) keeps the paintings there
