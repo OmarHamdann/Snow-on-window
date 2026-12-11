@@ -13,6 +13,9 @@ enum EffectFactory {
         case .sakura: return DriftEffect(size: size, kind: .sakura, style: .sakura, look: .sakura())
         case .fireflies: return FireflyEffect(size: size)
         case .meteors: return MeteorEffect(size: size)
+        case .fog: return FogEffect(size: size)
+        case .aurora: return AuroraEffect(size: size)
+        case .clear: return ClearSkyEffect(size: size)
         }
     }
 }

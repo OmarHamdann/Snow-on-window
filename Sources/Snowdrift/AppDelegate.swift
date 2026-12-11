@@ -36,7 +36,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             removeAllSnowmen: { [weak overlays] in overlays?.removeAllSnowmen() },
             penguinCount: { [weak overlays] in overlays?.penguinCount ?? 0 },
+            canAddPenguin: { [weak overlays] in overlays?.canAddPenguin ?? false },
             removeAllPenguins: { [weak overlays] in overlays?.removeAllPenguins() },
+            play: { [weak overlays] command in overlays?.perform(command) },
+            canPlay: { [weak overlays] command in overlays?.canPerform(command) ?? false },
+            canSendFlyBy: { [weak overlays] in overlays?.canSendFlyBy ?? false },
+            canSavePostcard: { [weak overlays] in overlays?.canSavePostcard ?? false },
             chooseScene: { [weak overlays] scene in overlays?.choose(scene) }
         )
         let hotKeys = hotKeys
@@ -44,12 +49,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings: settings,
             status: { [weak overlays] in overlays?.status ?? .unavailable },
             winter: winter,
+            weather: overlays.realWeather,
             shortcutProblems: { ShortcutAction.allCases.filter { hotKeys.refused[$0] != nil } }
         )
         let menuBar = MenuBarController(
             settings: settings,
             status: { [weak overlays] in overlays?.status ?? .unavailable },
             winter: winter,
+            weather: overlays.realWeather,
             openSettings: { [weak settingsWindow] in settingsWindow?.show() }
         )
         overlays.onStatusChange = { [weak self, weak menuBar, weak settingsWindow] in
@@ -72,6 +79,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let wallpapers = WallpaperManager(settings: settings)
         self.wallpapers = wallpapers
+        // While real weather is matched, the paintings keep the town's real sunrise and sunset.
+        wallpapers.sunTimes = overlays.sunTimes
+        overlays.onSunTimesChange = { [weak wallpapers] sun in wallpapers?.sunTimes = sun }
         wallpapers.start()
     }
 
@@ -148,6 +158,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "menu":
             menuBar?.debugLines().forEach(say)
             return true
+        case "sky" where parts.count == 2, "moon" where parts.count == 2:
+            // "sky=dusk" paints the wallpaper as at dusk whatever the clock says (dawn, day, dusk,
+            // night; "sky=clock" goes back to the clock), and "moon=14" gives the night its moon:
+            // 0 is new, 14 full.
+            guard let wallpapers else { return true }
+            let southern = Hemisphere.isSouthern(regionCode: Locale.current.region?.identifier)
+            let now = SkyLook.at(Date(), calendar: .current, southern: southern)
+            var look = wallpapers.debugSky ?? now
+            if parts[0] == "moon" {
+                look.moonStep = ((Int(parts[1]) ?? 0) % MoonPhase.steps + MoonPhase.steps) % MoonPhase.steps
+                wallpapers.debugSky = look
+            } else if let part = DayPart(rawValue: parts[1]) {
+                look.part = part
+                wallpapers.debugSky = look
+            } else {
+                wallpapers.debugSky = nil
+            }
+            let shown = wallpapers.debugSky
+            say("sky: \(shown.map { "\($0.part.rawValue), moon \($0.moonStep) of \(MoonPhase.steps)" } ?? "by the clock: \(now.part.rawValue), moon \(now.moonStep) of \(MoonPhase.steps)")")
+            return true
         case "hotkeys":
             hotKeys.debugLines().forEach(say)
             return true
@@ -159,6 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             hotKeys.debugPress(action)
             say("hotkey \(parts[1]): pressed")
+            return true
+        case "find" where parts.count == 2:
+            // "find=Berlin": the settings window searches for that town, as though it had been
+            // typed there. It goes on the internet unless SNOWDRIFT_PLACES_FILE gives the answer.
+            settingsWindow?.debugFind(parts[1])
+            say("find: looking for \(parts[1])")
             return true
         case "settings" where parts.count == 1:
             settingsWindow?.show()

@@ -167,7 +167,10 @@ struct SettingsTests {
         // Throwing snowballs watches for clicks, so it is off until asked for.
         #expect(!settings.throwsSnowballs)
         #expect(settings.ploughsDockAutomatically)
-        #expect(settings.sleighVisits)
+        #expect(settings.flyBys)
+        // Whoever had switched the sleigh off before there was anything else has no fly-bys now.
+        defaults.set(false, forKey: "sleighVisits")
+        #expect(!Settings(defaults: defaults).flyBys)
         #expect(settings.snowmen.isEmpty)
     }
 
@@ -263,7 +266,128 @@ struct SettingsTests {
         let settings = Settings(defaults: defaults)
         settings.effect = .meteors
         #expect(Settings(defaults: defaults).effect == .meteors)
-        #expect(EffectKind.allCases.count == 7)
+        #expect(EffectKind.allCases.count == 10)
+    }
+
+    @Test func fogNorthernLightsAndAClearSkyAreKindsOfWeatherToo() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        for kind in [EffectKind.fog, .aurora, .clear] {
+            settings.effect = kind
+            #expect(Settings(defaults: defaults).effect == kind)
+        }
+        // Three kinds of weather belong to the night, and are painted as night at any hour.
+        #expect(EffectKind.allCases.filter(\.isOfTheNight) == [.fireflies, .meteors, .aurora])
+    }
+
+    @Test func soundsAreOffUntilAskedForAndTheVolumeKeepsWithinBounds() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        #expect(!settings.sounds)
+        #expect(settings.soundVolume == 0.5)
+        settings.sounds = true
+        settings.soundVolume = 3
+        #expect(Settings(defaults: defaults).sounds)
+        #expect(Settings(defaults: defaults).soundVolume == 1)
+        settings.soundVolume = -1
+        #expect(settings.soundVolume == 0)
+    }
+
+    @Test func theOccasionsAreKeptAsChosen() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        // New Year and Ramadan are kept from the start; a day of one's own has to be chosen.
+        #expect(settings.newYearFireworks)
+        #expect(settings.ramadanLanterns)
+        #expect(!settings.keepsOwnDay)
+        #expect(settings.ownDay == MonthDay(month: 1, day: 1))
+        #expect(settings.occasionChoices == OccasionChoices(newYear: true, ramadan: true, ownDay: nil))
+
+        let announcements = Announcements(of: settings)
+        settings.ownDay = MonthDay(month: 7, day: 14)
+        #expect(announcements.count == 1, "the month and the day change together, and are announced once")
+        settings.keepsOwnDay = true
+        settings.newYearFireworks = false
+        let again = Settings(defaults: defaults)
+        #expect(again.ownDay == MonthDay(month: 7, day: 14))
+        #expect(again.occasionChoices == OccasionChoices(newYear: false, ramadan: true, ownDay: MonthDay(month: 7, day: 14)))
+        // A date that does not exist is brought back to one that does.
+        settings.ownDay = MonthDay(month: 2, day: 31)
+        #expect(settings.ownDay == MonthDay(month: 2, day: 29))
+    }
+
+    @Test func thePointerDrawsInTheSnowUnlessToldNotTo() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        #expect(settings.drawsInSnow)
+        settings.drawsInSnow = false
+        #expect(!Settings(defaults: defaults).drawsInSnow)
+    }
+
+    @Test func theIglooIsRememberedWhereItStandsAndForgottenWhenTakenDown() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        #expect(settings.igloo == nil)
+        let announcements = Announcements(of: settings)
+        settings.igloo = CGPoint(x: 578, y: 64)
+        #expect(Settings(defaults: defaults).igloo == CGPoint(x: 578, y: 64))
+        #expect(announcements.count == 1)
+        settings.igloo = CGPoint(x: 578, y: 64)
+        #expect(announcements.count == 1, "the same place again is no change")
+        settings.igloo = nil
+        #expect(Settings(defaults: defaults).igloo == nil)
+        #expect(announcements.count == 2)
+        settings.igloo = nil
+        #expect(announcements.count == 2)
+    }
+
+    @Test func theWindToysAreAKiteToAskForAndBoatsThatComeWithTheRain() {
+        let (defaults, name) = makeDefaults()
+        _ = name
+        let settings = Settings(defaults: defaults)
+        // The kite follows the pointer about, so it waits to be asked for. The boats only ever
+        // sit on a puddle.
+        #expect(!settings.flyKite)
+        #expect(settings.paperBoats)
+        settings.flyKite = true
+        settings.paperBoats = false
+        let again = Settings(defaults: defaults)
+        #expect(again.flyKite)
+        #expect(!again.paperBoats)
+    }
+
+    @Test func theGamesAreSetUpOnlyWhenAskedForAndTheBestScoreIsKeptQuietly() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        #expect(!settings.tinCans)
+        #expect(!settings.skittles)
+        #expect(settings.games.isEmpty)
+        settings.tinCans = true
+        #expect(Settings(defaults: defaults).games == [.tinCans])
+        settings.skittles = true
+        #expect(Settings(defaults: defaults).games == [.tinCans, .skittles])
+
+        #expect(settings.bestThrows(for: .tinCans) == nil)
+        let announcements = Announcements(of: settings)
+        #expect(settings.recordThrows(5, for: .tinCans))
+        #expect(!settings.recordThrows(6, for: .tinCans), "more snowballs is not better")
+        #expect(!settings.recordThrows(5, for: .tinCans))
+        #expect(settings.recordThrows(3, for: .tinCans))
+        #expect(!settings.recordThrows(0, for: .tinCans), "nothing thrown is not a score")
+        #expect(Settings(defaults: defaults).bestThrows(for: .tinCans) == 3)
+        // Each game keeps its own.
+        #expect(settings.bestThrows(for: .skittles) == nil)
+        #expect(settings.recordThrows(1, for: .skittles))
+        #expect(settings.bestThrows(for: .skittles) == 1)
+        #expect(announcements.count == 0, "a score is not a change of settings")
+    }
+
+    @Test func theWallpaperFollowsTheClockUnlessToldNotTo() {
+        let (defaults, _) = makeDefaults()
+        let settings = Settings(defaults: defaults)
+        #expect(settings.wallpaperFollowsClock)
+        settings.wallpaperFollowsClock = false
+        #expect(!Settings(defaults: defaults).wallpaperFollowsClock)
     }
 
     @Test func theLanguageFollowsTheMacUntilOneIsPicked() {
@@ -532,6 +656,71 @@ struct VersionThreeSettingsTests {
     @Test func iciclesAndFrostAreOnUntilSwitchedOff() {
         let (settings, _) = makeSettings()
         #expect(settings.iceAndFrost)
+    }
+
+    @Test func nothingIsAskedOfTheInternetUntilRealWeatherIsChosen() {
+        let (settings, _) = makeSettings()
+        // As it comes, the weather is left as it is set, and there is no place to ask about.
+        #expect(settings.weatherRhythm == .off)
+        #expect(!settings.weatherRhythm.usesInternet)
+        #expect(settings.realWeatherPlace == nil)
+        // Real weather is the only choice that goes on the internet.
+        let online = WeatherRhythm.allCases.filter { $0.usesInternet }
+        #expect(online == [.real])
+    }
+
+    @Test func theChosenPlaceIsKeptRoundedAndAnnouncedOnce() {
+        let (settings, defaults) = makeSettings()
+        let heard = Announcements(of: settings)
+        settings.realWeatherPlace = WeatherPlace(
+            name: "Berlin", region: "State of Berlin", country: "Germany", latitude: 52.52437, longitude: 13.41053
+        )
+        #expect(heard.count == 1)
+        let again = Settings(defaults: defaults)
+        #expect(again.realWeatherPlace?.name == "Berlin")
+        #expect(again.realWeatherPlace?.latitude == 52.5)
+        #expect(again.realWeatherPlace?.longitude == 13.4)
+        // What is stored is the rounded position and no finer one.
+        let stored = defaults.string(forKey: "realWeatherPlace") ?? ""
+        #expect(stored.contains("52.5"))
+        #expect(!stored.contains("52.52"))
+        #expect(!stored.contains("13.41"))
+
+        settings.realWeatherPlace = nil
+        #expect(heard.count == 2)
+        #expect(Settings(defaults: defaults).realWeatherPlace == nil)
+    }
+
+    @Test func aReportOfRealWeatherSetsTheWeatherAsASceneDoes() throws {
+        let (settings, _) = makeSettings()
+        settings.lightning = true
+        let heard = Announcements(of: settings)
+        let report = WeatherReport(code: 73, temperature: -2, windSpeed: 25, windDirection: 270, gusts: 30)
+        let recipe = try #require(RealWeather.recipe(for: report, windBefore: settings.wind))
+        #expect(!recipe.matches(settings))
+        recipe.apply(to: settings)
+        // Changed together, and announced once.
+        #expect(heard.count == 1)
+        #expect(settings.effect == .snow)
+        #expect(abs(settings.intensity - 1.1) < 0.001)
+        #expect(abs(settings.wind - 0.5) < 0.001)
+        #expect(!settings.gustyWind)
+        // Snow says nothing about lightning, and leaves that choice as it was.
+        #expect(settings.lightning)
+        #expect(recipe.matches(settings))
+
+        // Changed by hand, it no longer matches.
+        settings.intensity = 0.5
+        #expect(!recipe.matches(settings))
+    }
+
+    @Test func theAnimalsComeOutUntilSwitchedOff() {
+        let (settings, defaults) = makeSettings()
+        #expect(settings.animals)
+        let heard = Announcements(of: settings)
+        settings.animals = false
+        #expect(heard.count == 1)
+        #expect(!Settings(defaults: defaults).animals)
     }
 
     @Test func switchingThemOffIsRememberedAndAnnouncedOnce() {

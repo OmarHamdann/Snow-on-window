@@ -15,6 +15,8 @@ struct SettingsView: View {
             weather
             screens
             winterExtras
+            sights
+            occasions
             shortcuts
             rain
             wallpaper
@@ -117,12 +119,16 @@ struct SettingsView: View {
                     Text(rhythm.localizedName).tag(rhythm)
                 }
             }
+
+            if model.settings.weatherRhythm == .real {
+                RealWeatherSettings(weather: model.weather, finder: model.townFinder)
+            }
         } header: {
             Text(L10n.text("settings.section.weather", "Weather"))
         } footer: {
             note(L10n.text(
                 "settings.rhythm.note",
-                "Automatic weather changes the scene by itself. Following the seasons goes by the clock and calendar of this Mac and the region chosen in System Settings. It is not a forecast, and nothing is looked up on the internet."
+                "Automatic weather changes the scene by itself. Following the seasons goes by the clock and calendar of this Mac and the region chosen in System Settings: it is not a forecast, and nothing is looked up on the internet. Only Match Real Weather goes on the internet, and only while it is chosen."
             ))
         }
     }
@@ -146,7 +152,6 @@ struct SettingsView: View {
                 L10n.text("winter.autoPlough", "Snowplough Clears the Dock"),
                 isOn: model.binding(\.ploughsDockAutomatically)
             )
-            Toggle(L10n.text("winter.sleigh", "Sleigh Fly-Bys"), isOn: model.binding(\.sleighVisits))
             Toggle(isOn: model.binding(\.sweepsSnowballs)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.text("winter.sweep", "Roll Snowballs with the Pointer"))
@@ -156,6 +161,9 @@ struct SettingsView: View {
                     ))
                 }
             }
+            switchRow(.snowDrawing)
+            switchRow(.tinCans)
+            switchRow(.skittles)
 
             Toggle(isOn: model.binding(\.iceAndFrost)) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -180,20 +188,29 @@ struct SettingsView: View {
             }
             .disabled(!model.isSnowing)
             HStack {
+                playButton(.dressSnowmen)
                 Button(L10n.text("winter.removeSnowmen", "Remove All Snowmen")) { model.actions.removeAllSnowmen() }
                     .disabled(model.snowmanCount == 0)
                 Spacer(minLength: 0)
             }
             HStack {
                 actionButton(.addPenguin)
-                    .disabled(!model.isSnowing || model.penguinCount >= PenguinStage.limit)
+                    .disabled(!model.actions.canAddPenguin())
+                playButton(.addChick)
                 Button(L10n.text("winter.removePenguins", "Remove All Penguins")) { model.actions.removeAllPenguins() }
                     .disabled(model.penguinCount == 0)
                 Spacer(minLength: 0)
             }
             HStack {
+                if model.actions.canPlay(.removeIgloo) {
+                    playButton(.removeIgloo)
+                } else {
+                    playButton(.buildIgloo)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack {
                 actionButton(.sendSnowplough)
-                actionButton(.sendSleigh)
                 Spacer(minLength: 0)
             }
             .disabled(!model.isSnowing)
@@ -219,9 +236,119 @@ struct SettingsView: View {
                     "A penguin waddles about on window tops, the Dock and the bottom of the screen. Drag it to move it, click it for a flap, and right-click to remove it. Jerk its window and it slides away on its belly. A snowball bowls it over."
                 ))
                 note(L10n.text(
+                    "settings.colony.note",
+                    "With a few of them out they are a colony: they jump across to the next window, slide on their bellies for the fun of it, leave footprints in the snow, huddle together in a blizzard, and sleep from nine at night until six in the morning. A chick keeps close to a grown penguin."
+                ))
+                note(L10n.text(
                     "settings.handover.note",
                     "When the weather changes, what the old weather left behind stays and meets the new. Rain washes the snow away and melts snowmen down to their hats, a cold spell turns puddles to ice, and the first snow settles on fallen leaves. Snowmen grow back and penguins return when it is cold again."
                 ))
+            }
+        }
+    }
+
+    /// What there is to see and hear besides the weather itself.
+    private var sights: some View {
+        Section(L10n.text("menu.sights", "Sights and Sounds")) {
+            switchRow(.animals)
+            switchRow(.sounds)
+            LabeledContent(L10n.text("settings.volume", "Volume")) {
+                Slider(value: model.binding(\.soundVolume), in: 0...1) {
+                    EmptyView()
+                } minimumValueLabel: {
+                    endLabel(L10n.text("settings.quiet", "Quiet"))
+                } maximumValueLabel: {
+                    endLabel(L10n.text("settings.loud", "Loud"))
+                }
+            }
+            .disabled(!model.settings.sounds)
+            switchRow(.flyBys)
+            HStack {
+                actionButton(.sendFlyBy)
+                    .disabled(!model.actions.canSendFlyBy())
+                Spacer(minLength: 0)
+            }
+            switchRow(.kite)
+            switchRow(.paperBoats)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    actionButton(.postcard)
+                        .disabled(!model.actions.canSavePostcard())
+                    playButton(.showPostcards)
+                    Spacer(minLength: 0)
+                }
+                note(L10n.text(
+                    "postcard.note",
+                    "A postcard is a picture of the weather as Snowdrift itself has drawn it: its own painting for a backdrop, a blank pane where each of your windows is, and over them the weather and everything that is out in it. Nothing is taken from your screen, so nothing your windows show is in it, and there is no permission for macOS to ask you for."
+                ))
+            }
+        }
+    }
+
+    /// The days the screen dresses up for.
+    private var occasions: some View {
+        Section {
+            Toggle(isOn: model.binding(\.newYearFireworks)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("occasion.newYear", "New Year Fireworks"))
+                    note(L10n.text(
+                        "occasion.newYear.note",
+                        "Fireworks go up after dark on the last evening of the year, most of them at midnight, and again on the evening of New Year's Day."
+                    ))
+                }
+            }
+            Toggle(isOn: model.binding(\.ramadanLanterns)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("occasion.ramadan", "Ramadan Lanterns"))
+                    note(L10n.text(
+                        "occasion.ramadan.note",
+                        "All through Ramadan a string of lanterns hangs along the top of the screen, lit after dark. It fades when the pointer comes up to it. The month is taken from the Mac's Umm al-Qura calendar, which can be a day out from where the month begins with the sighting of the moon."
+                    ))
+                }
+            }
+            Toggle(isOn: model.binding(\.keepsOwnDay)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("occasion.ownDay", "A Day of Your Own"))
+                    note(L10n.text(
+                        "occasion.ownDay.note",
+                        "A birthday, or any day you like: every year on that date balloons drift up the screen while it is light, and fireworks go up after dark."
+                    ))
+                }
+            }
+            LabeledContent(L10n.text("occasion.ownDay.date", "Date")) {
+                HStack(spacing: 8) {
+                    Picker(L10n.text("occasion.ownDay.month", "Month"), selection: model.ownMonth) {
+                        ForEach(1...12, id: \.self) { month in
+                            Text(model.monthName(month)).tag(month)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    Picker(L10n.text("occasion.ownDay.day", "Day"), selection: model.ownDayOfMonth) {
+                        ForEach(1...MonthDay.length(of: model.settings.ownDay.month), id: \.self) { day in
+                            Text(model.dayName(day)).tag(day)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+            }
+            .disabled(!model.settings.keepsOwnDay)
+            HStack {
+                playButton(.fireworks)
+                Spacer(minLength: 0)
+            }
+        } header: {
+            Text(L10n.text("settings.section.occasions", "Occasions"))
+        }
+    }
+
+    /// One of the on/off choices added in version 3, with what it does written under it.
+    private func switchRow(_ choice: PlaySwitch) -> some View {
+        Toggle(isOn: model.binding(choice.setting)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(choice.localizedName)
+                note(choice.localizedTip)
             }
         }
     }
@@ -259,7 +386,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 note(L10n.text(
                     "settings.shortcuts.note",
-                    "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first two work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off."
+                    "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first four work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off."
                 ))
                 if !model.refusedShortcuts.isEmpty {
                     note(L10n.format(
@@ -285,6 +412,17 @@ struct SettingsView: View {
                 L10n.text("menu.wallpaper", "Change Wallpaper with the Weather"),
                 isOn: model.binding(\.changesWallpaper)
             )
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(
+                    L10n.text("settings.wallpaper.clock", "Wallpaper Follows the Clock"),
+                    isOn: model.binding(\.wallpaperFollowsClock)
+                )
+                note(L10n.text(
+                    "settings.wallpaper.clock.note",
+                    "The painting changes with the time of day: dawn, day, dusk and night. At night the moon is in the phase it is really in, worked out from the date."
+                ))
+            }
+            .disabled(!model.settings.changesWallpaper)
         } header: {
             Text(L10n.text("settings.section.wallpaper", "Wallpaper"))
         } footer: {
@@ -332,7 +470,8 @@ struct SettingsView: View {
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 note(L10n.text(
-                    "settings.privacy", "Snowdrift works entirely on this Mac. It never connects to the internet."
+                    "settings.privacy",
+                    "Snowdrift works entirely on this Mac. It goes on the internet for one thing only, and only if you choose it: Match Real Weather, under Automatic Weather."
                 ))
                 note(L10n.format("settings.version", "Version %@", model.version))
             }
@@ -342,6 +481,14 @@ struct SettingsView: View {
     /// A button that does one of the things that also has a keyboard shortcut.
     private func actionButton(_ action: ShortcutAction) -> some View {
         Button(action.localizedName) { model.actions.perform(action) }
+    }
+
+    /// A button for one of the things that have no keyboard shortcut of their own, dimmed
+    /// while it cannot be done.
+    private func playButton(_ command: PlayCommand) -> some View {
+        Button(command.localizedName) { model.actions.play(command) }
+            .disabled(!model.actions.canPlay(command))
+            .help(command.localizedTip ?? "")
     }
 
     /// Small grey explanatory text, starting at the same edge as the words above it.

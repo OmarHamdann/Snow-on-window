@@ -14,6 +14,9 @@ extension EffectKind {
         case .sakura: return L10n.text("effect.sakura", "Sakura")
         case .fireflies: return L10n.text("effect.fireflies", "Fireflies")
         case .meteors: return L10n.text("effect.meteors", "Shooting Stars")
+        case .fog: return L10n.text("effect.fog", "Fog")
+        case .aurora: return L10n.text("effect.aurora", "Northern Lights")
+        case .clear: return L10n.text("effect.clear", "Clear Sky")
         }
     }
 
@@ -38,6 +41,13 @@ extension EffectKind {
         case .meteors:
             return lightly
                 ? L10n.text("status.meteors.light", "A few stars falling") : L10n.text("status.meteors", "Stars falling")
+        case .fog:
+            return lightly ? L10n.text("status.fog.light", "A little fog drifting") : L10n.text("status.fog", "Fog drifting")
+        case .aurora:
+            return lightly
+                ? L10n.text("status.aurora.light", "Faint northern lights") : L10n.text("status.aurora", "Northern lights out")
+        case .clear:
+            return L10n.text("status.clear", "Clear skies")
         }
     }
 }
@@ -55,7 +65,8 @@ extension ShortcutAction {
         case .buildSnowman: return L10n.text("winter.buildSnowman", "Build a Snowman")
         case .addPenguin: return L10n.text("winter.addPenguin", "Add a Penguin")
         case .sendSnowplough: return L10n.text("winter.sendPlough", "Send Snowplough Now")
-        case .sendSleigh: return L10n.text("winter.sendSleigh", "Send Sleigh Now")
+        case .sendFlyBy: return L10n.text("sights.sendFlyBy", "Send a Fly-By Now")
+        case .postcard: return L10n.text("shortcut.postcard", "Save a Postcard")
         case .clearSnow: return L10n.text("winter.clearSnow", "Clear the Snow")
         }
     }
@@ -75,6 +86,9 @@ extension WeatherScene {
         case .blossomDrift: return L10n.text("scene.blossomDrift", "Blossom Drift")
         case .summerNight: return L10n.text("scene.summerNight", "Summer Night")
         case .starryNight: return L10n.text("scene.starryNight", "Starry Night")
+        case .mistyMorning: return L10n.text("scene.mistyMorning", "Misty Morning")
+        case .clearSky: return L10n.text("scene.clearSky", "Clear Sky")
+        case .northernLights: return L10n.text("scene.northernLights", "Northern Lights")
         }
     }
 }
@@ -88,6 +102,37 @@ extension WeatherRhythm {
         case .seasons: return L10n.text("rhythm.seasons", "Follow the Seasons")
         case .everyQuarterHour: return L10n.text("rhythm.everyQuarterHour", "New Scene Every 15 Minutes")
         case .everyHour: return L10n.text("rhythm.everyHour", "New Scene Every Hour")
+        case .real: return L10n.text("rhythm.real", "Match Real Weather")
+        }
+    }
+}
+
+@MainActor
+extension WeatherCondition {
+    /// The kind of weather in words, as a weather report puts it.
+    var localizedName: String {
+        switch self {
+        case .clear: return L10n.text("real.condition.clear", "clear")
+        case .mainlyClear: return L10n.text("real.condition.mainlyClear", "mainly clear")
+        case .partlyCloudy: return L10n.text("real.condition.partlyCloudy", "partly cloudy")
+        case .overcast: return L10n.text("real.condition.overcast", "overcast")
+        case .fog: return L10n.text("real.condition.fog", "fog")
+        case .drizzle: return L10n.text("real.condition.drizzle", "drizzle")
+        case .freezingDrizzle: return L10n.text("real.condition.freezingDrizzle", "freezing drizzle")
+        case .lightRain: return L10n.text("real.condition.lightRain", "light rain")
+        case .rain: return L10n.text("real.condition.rain", "rain")
+        case .heavyRain: return L10n.text("real.condition.heavyRain", "heavy rain")
+        case .freezingRain: return L10n.text("real.condition.freezingRain", "freezing rain")
+        case .lightSnow: return L10n.text("real.condition.lightSnow", "light snow")
+        case .snow: return L10n.text("real.condition.snow", "snow")
+        case .heavySnow: return L10n.text("real.condition.heavySnow", "heavy snow")
+        case .snowGrains: return L10n.text("real.condition.snowGrains", "snow grains")
+        case .rainShowers: return L10n.text("real.condition.rainShowers", "rain showers")
+        case .heavyRainShowers: return L10n.text("real.condition.heavyRainShowers", "heavy rain showers")
+        case .snowShowers: return L10n.text("real.condition.snowShowers", "snow showers")
+        case .heavySnowShowers: return L10n.text("real.condition.heavySnowShowers", "heavy snow showers")
+        case .thunderstorm: return L10n.text("real.condition.thunderstorm", "thunderstorm")
+        case .thunderstormWithHail: return L10n.text("real.condition.thunderstormWithHail", "thunderstorm with hail")
         }
     }
 }

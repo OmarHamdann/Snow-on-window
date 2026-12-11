@@ -117,7 +117,7 @@ struct SnowballFieldTests {
     }
 
     private func wasStruck(_ events: [SnowballField.Event], _ id: String) -> Bool {
-        events.contains { if case .struck(id, _) = $0 { return true } else { return false } }
+        events.contains { if case .struck(id, _, _, _) = $0 { return true } else { return false } }
     }
 
     // MARK: Rest

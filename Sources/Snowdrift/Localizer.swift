@@ -19,6 +19,14 @@ final class Localizer: ObservableObject {
 
     var isRightToLeft: Bool { language.isRightToLeft }
 
+    /// The Mac's own ways with dates, times and numbers, in the language in use: what the
+    /// user chose in System Settings, but with the words of the app's language.
+    var locale: Locale {
+        var components = Locale.Components(locale: .current)
+        components.languageComponents = Locale.Language.Components(identifier: language.rawValue)
+        return Locale(components: components)
+    }
+
     /// The way menus and windows should be laid out for the language in use.
     var layoutDirection: NSUserInterfaceLayoutDirection {
         isRightToLeft ? .rightToLeft : .leftToRight

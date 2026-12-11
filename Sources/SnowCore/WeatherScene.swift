@@ -10,10 +10,13 @@ public enum WeatherScene: String, CaseIterable, Sendable {
     case lightShower
     case thunderstorm
     case hailstorm
+    case mistyMorning
     case autumnBreeze
     case blossomDrift
+    case clearSky
     case summerNight
     case starryNight
+    case northernLights
 
     /// What a scene sets.
     public struct Recipe: Equatable, Sendable {
@@ -25,6 +28,34 @@ public enum WeatherScene: String, CaseIterable, Sendable {
         /// Whether the rain comes with lightning. Nil for scenes without rain, which leave that
         /// choice as it is.
         public var lightning: Bool?
+
+        public init(effect: EffectKind, intensity: Double, wind: Double, gusts: Bool, lightning: Bool? = nil) {
+            self.effect = effect
+            self.intensity = intensity
+            self.wind = wind
+            self.gusts = gusts
+            self.lightning = lightning
+        }
+
+        /// Puts it into effect. Everything is changed together, and announced once.
+        public func apply(to settings: Settings) {
+            settings.batch {
+                settings.effect = effect
+                settings.intensity = intensity
+                settings.wind = wind
+                settings.gustyWind = gusts
+                if let lightning { settings.lightning = lightning }
+            }
+        }
+
+        /// Whether the settings are exactly what it sets.
+        public func matches(_ settings: Settings) -> Bool {
+            settings.effect == effect
+                && abs(settings.intensity - intensity) < 0.005
+                && abs(settings.wind - wind) < 0.005
+                && settings.gustyWind == gusts
+                && (lightning == nil || settings.lightning == lightning)
+        }
     }
 
     public var recipe: Recipe {
@@ -47,29 +78,23 @@ public enum WeatherScene: String, CaseIterable, Sendable {
             return Recipe(effect: .fireflies, intensity: 1, wind: 0, gusts: false)
         case .starryNight:
             return Recipe(effect: .meteors, intensity: 1, wind: 0, gusts: false)
+        case .mistyMorning:
+            return Recipe(effect: .fog, intensity: 1, wind: 0.1, gusts: false)
+        case .clearSky:
+            return Recipe(effect: .clear, intensity: 1, wind: 0.1, gusts: false)
+        case .northernLights:
+            return Recipe(effect: .aurora, intensity: 1, wind: 0, gusts: false)
         }
     }
 
     /// Puts the scene into effect. Everything is changed together, and announced once.
     public func apply(to settings: Settings) {
-        let recipe = recipe
-        settings.batch {
-            settings.effect = recipe.effect
-            settings.intensity = recipe.intensity
-            settings.wind = recipe.wind
-            settings.gustyWind = recipe.gusts
-            if let lightning = recipe.lightning { settings.lightning = lightning }
-        }
+        recipe.apply(to: settings)
     }
 
     /// Whether the settings are exactly what this scene sets.
     public func matches(_ settings: Settings) -> Bool {
-        let recipe = recipe
-        return settings.effect == recipe.effect
-            && abs(settings.intensity - recipe.intensity) < 0.005
-            && abs(settings.wind - recipe.wind) < 0.005
-            && settings.gustyWind == recipe.gusts
-            && (recipe.lightning == nil || settings.lightning == recipe.lightning)
+        recipe.matches(settings)
     }
 
     /// The scene the settings amount to, if they are one of them.
@@ -136,6 +161,10 @@ public enum WeatherRhythm: String, CaseIterable, Sendable {
     case everyQuarterHour
     /// A different scene every hour.
     case everyHour
+    /// The weather a town the user chose is really having, asked of a public weather service
+    /// over the internet. It is the one thing the app ever goes on the internet for, and it
+    /// does so only while this is chosen.
+    case real
 
     /// Seconds between changes.
     public var interval: TimeInterval? {
@@ -143,14 +172,19 @@ public enum WeatherRhythm: String, CaseIterable, Sendable {
         case .off: return nil
         case .seasons, .everyHour: return 3600
         case .everyQuarterHour: return 900
+        case .real: return RealWeather.interval
         }
     }
+
+    /// Whether it needs the internet.
+    public var usesInternet: Bool { self == .real }
 }
 
 /// Decides when the weather changes by itself, and what to.
 ///
 /// It goes by the calendar and the clock, and by nothing outside the Mac: there is no forecast
-/// behind it, only what suits the month and the hour.
+/// behind it, only what suits the month and the hour. (Matching real weather is not its
+/// business: see `RealWeather`.)
 public enum WeatherForecaster {
     /// Evening and night, when fireflies and shooting stars are out.
     public static func isNight(hour: Int) -> Bool {
@@ -160,16 +194,25 @@ public enum WeatherForecaster {
     /// The scenes that suit a season and an hour, each with how likely it is to be picked.
     public static func candidates(season: Season, hour: Int) -> [(scene: WeatherScene, weight: Double)] {
         let night = isNight(hour: hour)
+        var choices: [(scene: WeatherScene, weight: Double)]
         switch (season, night) {
-        case (.winter, false): return [(.gentleSnowfall, 5), (.blizzard, 2), (.hailstorm, 1)]
-        case (.winter, true): return [(.gentleSnowfall, 5), (.blizzard, 2), (.starryNight, 1)]
-        case (.spring, false): return [(.blossomDrift, 5), (.lightShower, 2)]
-        case (.spring, true): return [(.blossomDrift, 4), (.lightShower, 1), (.starryNight, 1)]
-        case (.summer, false): return [(.lightShower, 3), (.thunderstorm, 2)]
-        case (.summer, true): return [(.summerNight, 5), (.starryNight, 3)]
-        case (.autumn, false): return [(.autumnBreeze, 5), (.lightShower, 2), (.thunderstorm, 1)]
-        case (.autumn, true): return [(.autumnBreeze, 4), (.lightShower, 1), (.starryNight, 1)]
+        case (.winter, false): choices = [(.gentleSnowfall, 5), (.blizzard, 2), (.hailstorm, 1)]
+        case (.winter, true): choices = [(.gentleSnowfall, 5), (.blizzard, 2), (.starryNight, 1), (.northernLights, 2)]
+        case (.spring, false): choices = [(.blossomDrift, 5), (.lightShower, 2), (.clearSky, 1)]
+        case (.spring, true): choices = [(.blossomDrift, 4), (.lightShower, 1), (.starryNight, 1)]
+        case (.summer, false): choices = [(.clearSky, 3), (.lightShower, 3), (.thunderstorm, 2)]
+        case (.summer, true): choices = [(.summerNight, 5), (.starryNight, 3)]
+        case (.autumn, false): choices = [(.autumnBreeze, 5), (.lightShower, 2), (.thunderstorm, 1)]
+        case (.autumn, true): choices = [(.autumnBreeze, 4), (.lightShower, 1), (.starryNight, 1)]
         }
+        // Fog is a thing of early mornings, and of every season but summer.
+        if isMistyHour(hour), season != .summer { choices.append((.mistyMorning, 3)) }
+        return choices
+    }
+
+    /// The early hours, when fog lies about before the day burns it off.
+    public static func isMistyHour(_ hour: Int) -> Bool {
+        (5...9).contains(hour)
     }
 
     /// Whether it is time for the weather to change.
@@ -205,6 +248,9 @@ public enum WeatherForecaster {
             choices = candidates(season: Season.of(month: month, southern: southern), hour: hour)
         case .everyQuarterHour, .everyHour:
             choices = WeatherScene.allCases.map { ($0, 1) }
+        case .real:
+            // What the weather is really doing is not for this to pick.
+            return nil
         }
         if choices.count > 1 { choices.removeAll { $0.scene == current } }
         let total = choices.reduce(0) { $0 + $1.weight }

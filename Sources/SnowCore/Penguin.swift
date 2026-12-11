@@ -281,10 +281,11 @@ public enum PenguinKnock {
     public static let usualRadius: CGFloat = 13
 
     /// Whether a snowball at `center` is touching a penguin standing with its feet at `feet`.
-    public static func touches(feet: CGPoint, ball center: CGPoint, radius: CGFloat) -> Bool {
+    /// - Parameter scale: How big the penguin is next to a grown one: a chick is smaller.
+    public static func touches(feet: CGPoint, ball center: CGPoint, radius: CGFloat, scale: CGFloat = 1) -> Bool {
         for part in [belly, head] {
-            let distance = hypot(center.x - feet.x, center.y - (feet.y + part.height))
-            if distance <= radius + part.radius { return true }
+            let distance = hypot(center.x - feet.x, center.y - (feet.y + part.height * scale))
+            if distance <= radius + part.radius * scale { return true }
         }
         return false
     }

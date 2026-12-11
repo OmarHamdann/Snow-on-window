@@ -291,7 +291,26 @@ struct HandoverRuleTests {
         for kind in EffectKind.allCases {
             #expect(Handover.isFreezing(kind) == (Handover.snow(under: kind) == .keeps))
         }
-        #expect(EffectKind.allCases.filter(Handover.isFreezing) == [.snow, .hail])
+        // The northern lights are out on bitter nights: snow keeps under them as under snow.
+        #expect(EffectKind.allCases.filter(Handover.isFreezing) == [.snow, .hail, .aurora])
+    }
+
+    @Test func fogEatsSnowAndKeepsThingsWetAndAClearSkyIsMild() {
+        #expect(Handover.snow(under: .fog) == .goes(over: 60))
+        #expect(Handover.water(under: .fog) == .goes(over: 120))
+        #expect(Handover.snow(under: .clear) == .goes(over: 80))
+        #expect(Handover.water(under: .clear) == .goes(over: 40))
+        #expect(Handover.snow(under: .aurora) == .keeps)
+        #expect(Handover.water(under: .aurora) == .freezes(goneIn: 70))
+        // Snow goes faster in fog than in dry mild air, and slower than in rain.
+        let inFog = Handover.thawRate(under: .fog, deepest: 30)
+        #expect(inFog > Handover.thawRate(under: .clear, deepest: 30))
+        #expect(inFog < Handover.thawRate(under: .rain, deepest: 30))
+        for litter in [EffectKind.leaves, .sakura] {
+            for kind in [EffectKind.fog, .aurora, .clear] {
+                #expect(Handover.litter(litter, under: kind) == .goes(over: 45))
+            }
+        }
     }
 
     @Test func waterKeepsInRainFreezesInTheColdAndDriesOtherwise() {

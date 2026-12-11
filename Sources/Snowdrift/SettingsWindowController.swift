@@ -13,9 +13,12 @@ final class SettingsWindowController: NSObject {
         settings: Settings,
         status: @escaping () -> OverlayManager.Status,
         winter: WinterMenuActions,
+        weather: RealWeatherService,
         shortcutProblems: @escaping () -> [ShortcutAction]
     ) {
-        model = SettingsModel(settings: settings, status: status, actions: winter, shortcutProblems: shortcutProblems)
+        model = SettingsModel(
+            settings: settings, status: status, actions: winter, weather: weather, shortcutProblems: shortcutProblems
+        )
         super.init()
         observer = NotificationCenter.default.addObserver(
             forName: Localizer.didChangeNotification, object: nil, queue: .main
@@ -66,6 +69,13 @@ final class SettingsWindowController: NSObject {
         return window
     }
 
+    /// Developer aid: searches for a town as though its name had been typed and Find pressed.
+    func debugFind(_ name: String) {
+        model.townFinder.change()
+        model.townFinder.query = name
+        model.townFinder.find(with: model.weather)
+    }
+
     /// Developer aid: a picture of the window's contents, tall enough to show all of it, drawn
     /// without putting the window on screen.
     func debugSnapshot() -> (image: CGImage, backdrop: CGColor)? {
@@ -73,7 +83,7 @@ final class SettingsWindowController: NSObject {
         model.refresh()
         let wasVisible = window.isVisible
         let oldSize = window.contentLayoutRect.size
-        if !wasVisible { window.setContentSize(NSSize(width: SettingsView.width, height: 2700)) }
+        if !wasVisible { window.setContentSize(NSSize(width: SettingsView.width, height: 5200)) }
         defer { if !wasVisible { window.setContentSize(oldSize) } }
 
         guard let view = window.contentView else { return nil }

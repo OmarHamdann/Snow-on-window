@@ -169,6 +169,8 @@ public struct SnowSimulation {
         public internal(set) var offset: CGFloat = 0
         /// Loose snow owed to the air, saved up until it is enough to make a clump.
         var looseOwed: CGFloat = 0
+        /// Snow squeezed out from under a finger with nowhere to lie, saved up the same way.
+        var pressOwed: CGFloat = 0
         /// Snow a squall has loosened from the top, saved up until it is enough to make a wisp.
         var skimOwed: CGFloat = 0
         /// The slide the whole pile is in the middle of, if it has grown too deep to stay.
@@ -676,6 +678,53 @@ public struct SnowSimulation {
         state.needsRelax = true
         piles[owner] = state
         return area
+    }
+
+    // MARK: - Drawing in the snow
+
+    /// Presses something round into whatever settled snow it is in, as the pointer drawn
+    /// through the snow does: it leaves a furrow, with the snow heaped up either side.
+    ///
+    /// - Parameters:
+    ///   - point: Its middle, in scene coordinates.
+    ///   - push: Which way it is moving along the edge; see `SnowPile.press`.
+    /// - Returns: How much snow it pressed down, in square points. Nothing if it is not in any.
+    @discardableResult
+    public mutating func press(at point: CGPoint, radius: CGFloat, push: CGFloat) -> CGFloat {
+        var pressed: CGFloat = 0
+        for (owner, var state) in piles {
+            let surface = state.surface
+            // In this pile's snow: over the edge, not under it, and no higher than the snow stands.
+            let localX = point.x - surface.originX - state.offset
+            guard point.y >= surface.y - 1, point.y - radius < surface.y + state.pile.configuration.maxHeight * 1.2,
+                  localX > -radius, localX < surface.width + radius else { continue }
+            let column = Int((localX / state.pile.configuration.columnWidth).rounded(.down))
+            // Only where the snow can be seen, and the heaps stay within that stretch.
+            guard let stretch = state.exposedColumns.first(where: { $0.contains(column) }) else { continue }
+            let done = state.pile.press(
+                atLocalX: localX, bottom: point.y - radius - surface.y, radius: radius, push: push, within: stretch
+            )
+            guard done.pressed > 0 else { continue }
+            pressed += done.pressed
+            // What found no room beside the mark comes away as a bit of loose snow.
+            state.pressOwed += done.spilled
+            if state.pressOwed >= configuration.clumpArea * 0.6 {
+                let side: CGFloat = push != 0 ? (push > 0 ? 1 : -1) : (Bool.random(using: &rng) ? 1 : -1)
+                spawnClump(
+                    at: CGPoint(x: point.x + side * radius, y: surface.y + state.pile.height(atLocalX: localX) + radius + 2),
+                    velocity: CGVector(
+                        dx: side * .random(in: 30...80, using: &rng), dy: .random(in: 40...90, using: &rng)
+                    ),
+                    area: state.pressOwed, ignoring: owner
+                )
+                state.pressOwed = 0
+            }
+            state.revision += 1
+            state.disturbance += 1
+            state.needsRelax = true
+            piles[owner] = state
+        }
+        return pressed
     }
 
     // MARK: - Gathering snow

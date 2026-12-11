@@ -58,6 +58,12 @@ protocol WinterExtras: AnyObject {
     @discardableResult
     func clearSnow() -> Bool
 
+    /// The pointer has gone from one spot to another, in scene coordinates. Where that took it
+    /// through settled snow it leaves its mark: a furrow, with the snow heaped up beside it.
+    /// - Returns: How much snow it pressed down, in square points.
+    @discardableResult
+    func pressSnow(from: CGPoint, to: CGPoint) -> CGFloat
+
     /// Called when a thrown snowball arrives, with where in scene coordinates, how fast it was
     /// going and how big it was, so that whatever stands there can be knocked by it.
     var onSnowballStrike: ((CGPoint, CGVector, CGFloat) -> Void)? { get set }
@@ -65,6 +71,9 @@ protocol WinterExtras: AnyObject {
     /// Called when a snowman is finished, with where its feet stand in scene coordinates and its variant.
     /// From then on it is a thing of its own on the desktop, not part of the weather.
     var onSnowmanBuilt: ((CGPoint, Int) -> Void)? { get set }
+    /// Called once as each squall reaches its height, with how hard it is blowing then, in
+    /// points per second: towards +x when positive.
+    var onSquall: ((CGFloat) -> Void)? { get set }
 }
 
 /// Choices from Settings that only some kinds of weather act on.
@@ -83,6 +92,11 @@ struct EffectOptions: Equatable {
     /// an effect's own `intensity` it is not turned down while the app is saving power, so what
     /// goes by it, frost, is the same on battery as on mains.
     var strength: Double = 1
+    /// It is dark by the clock. Not a choice of the user's: a clear sky goes by it, showing
+    /// stars at night and swallows by day.
+    var isNight = false
+    /// Rain: a paper boat floats on a puddle that is wide enough for one.
+    var paperBoats = true
 }
 
 @MainActor

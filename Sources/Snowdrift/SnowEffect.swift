@@ -90,6 +90,9 @@ final class SnowEffect: EffectEngine, WinterExtras {
     private let snowballMarks = Artwork.snowballMarks()
     var onSnowmanBuilt: ((CGPoint, Int) -> Void)?
     var onSnowballStrike: ((CGPoint, CGVector, CGFloat) -> Void)?
+    var onSquall: ((CGFloat) -> Void)?
+    /// Whether the squall that is blowing now has been reported.
+    private var squallReported = false
     /// Which slots currently hold a snowball, which is drawn with a different picture.
     private var dotIsSnowball: [Bool]
 
@@ -197,6 +200,30 @@ final class SnowEffect: EffectEngine, WinterExtras {
     func snowDepth(on owner: Surface.Owner, at x: CGFloat) -> CGFloat {
         guard let state = simulation.piles[owner] else { return 0 }
         return state.pile.height(atLocalX: x - state.surface.originX)
+    }
+
+    /// How big a mark the pointer makes in the snow: about a fingertip.
+    private static let fingerRadius: CGFloat = 4.5
+
+    @discardableResult
+    func pressSnow(from: CGPoint, to: CGPoint) -> CGFloat {
+        let dx = to.x - from.x
+        let dy = to.y - from.y
+        // The pointer is only looked at now and then, so the mark is made all along the way it came.
+        let steps = min(max(Int((hypot(dx, dy) / 3).rounded(.up)), 1), 160)
+        // Going mostly along the edge it ploughs the snow ahead of it; going down it just presses.
+        let push: CGFloat = abs(dx) > abs(dy) * 0.4 ? (dx > 0 ? 1 : -1) : 0
+        var pressed: CGFloat = 0
+        for step in 1...steps {
+            let along = CGFloat(step) / CGFloat(steps)
+            // The tip of the pointer is the lowest point of what is pressed in.
+            pressed += simulation.press(
+                at: CGPoint(x: from.x + dx * along, y: from.y + dy * along + Self.fingerRadius),
+                radius: Self.fingerRadius, push: push
+            )
+        }
+        // The pile is redrawn at the next wake-up, a thirtieth of a second away at most.
+        return pressed
     }
 
     func puff(at point: CGPoint) {
@@ -519,8 +546,27 @@ final class SnowEffect: EffectEngine, WinterExtras {
         }
         advanceBuildings()
         advanceFrost()
+        reportSquall()
         sync()
         syncExtras()
+    }
+
+    /// Tells whoever is listening when a squall reaches its height: once for each squall.
+    private func reportSquall() {
+        let peak = simulation.configuration.squall
+        guard peak > 0 else {
+            squallReported = false
+            return
+        }
+        let blowing = simulation.squallNow
+        if abs(blowing) >= peak * 0.7 {
+            guard !squallReported else { return }
+            squallReported = true
+            Narrator.say("snow: a squall at its height, blowing at \(Int(blowing))")
+            onSquall?(blowing)
+        } else if abs(blowing) < peak * 0.3 {
+            squallReported = false
+        }
     }
 
     func setPaused(_ paused: Bool) {
@@ -582,6 +628,11 @@ final class SnowEffect: EffectEngine, WinterExtras {
             frostCover = 1
             frostSeenAt = simulation.time
             showFrost()
+            return true
+        case "squall":
+            // Says a squall is blowing now, the way the wind is set, without changing the wind.
+            let peak = max(simulation.configuration.squall, Self.fullWind * 0.55)
+            onSquall?(simulation.configuration.baseWind < 0 ? -peak : peak)
             return true
         default:
             return false
