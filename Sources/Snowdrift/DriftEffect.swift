@@ -37,6 +37,12 @@ final class DriftEffect: EffectEngine {
 
     private var simulation: DriftSimulation
     private let look: Look
+    /// Which of the two kinds of weather this is: what becomes of its leavings depends on it.
+    private let kind: EffectKind
+    /// The weather has changed, and nothing more falls.
+    private var hasStopped = false
+    /// When the last of what was lying about went, on the layer's clock.
+    private var emptySince: CFTimeInterval?
     private let clock: LayerClock
     private var sprites: [CALayer?]
     private var generations: [UInt32]
@@ -53,9 +59,10 @@ final class DriftEffect: EffectEngine {
     private static let fadeKey = "fade"
     private static let fadeDuration: CFTimeInterval = 1.4
 
-    init(size: CGSize, style: DriftStyle, look: Look) {
+    init(size: CGSize, kind: EffectKind, style: DriftStyle, look: Look) {
         simulation = DriftSimulation(size: size, style: style)
         self.look = look
+        self.kind = kind
         clock = LayerClock(layer: layer)
         let count = simulation.items.count
         sprites = Array(repeating: nil, count: count)
@@ -188,6 +195,43 @@ final class DriftEffect: EffectEngine {
         }
         sweep()
         sync()
+        if hasStopped {
+            if simulation.liveCount == 0 {
+                if emptySince == nil { emptySince = clock.now }
+            } else {
+                emptySince = nil
+            }
+        }
+    }
+
+    // MARK: - When the weather changes
+
+    func windDown(under newKind: EffectKind) {
+        guard newKind != kind else { return }
+        catchUp()
+        hasStopped = true
+        // Nothing more falls. What is in the air comes down and lies with the rest.
+        simulation.intensity = 0
+        if let seconds = Handover.litter(kind, under: newKind).lifetime {
+            // Rain and hail beat it off the edges, and anything else lets the wind have it.
+            simulation.hurryRests(within: seconds)
+        } else {
+            // The first snow lets it lie, and covers it.
+            simulation.restDeadline = nil
+        }
+        sync()
+    }
+
+    func revive() {
+        hasStopped = false
+        emptySince = nil
+        simulation.restDeadline = nil
+    }
+
+    var isSpent: Bool {
+        // The last to go is given time to fade.
+        guard hasStopped, let emptySince else { return false }
+        return clock.now - emptySince > Self.fadeDuration + 0.2
     }
 
     func setPaused(_ paused: Bool) {
@@ -195,6 +239,9 @@ final class DriftEffect: EffectEngine {
     }
 
     func reset() {
+        hasStopped = false
+        emptySince = nil
+        simulation.restDeadline = nil
         simulation.reset()
         // Nothing fades when the whole effect is cleared.
         CALayer.withoutAnimation {
@@ -213,7 +260,7 @@ final class DriftEffect: EffectEngine {
 
     var debugSummary: String {
         "falling=\(simulation.fallingCount)/\(simulation.targetCount) resting=\(simulation.restingCount) "
-            + "surfaces=\(simulation.surfaces.count)"
+            + "surfaces=\(simulation.surfaces.count)" + (hasStopped ? " stopped" : "")
     }
 
     var debugDeviation: CGFloat {

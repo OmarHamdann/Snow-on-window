@@ -106,6 +106,15 @@ public struct SnowPile: Equatable, Sendable {
         return sum * configuration.columnWidth
     }
 
+    /// The most snow the columns in `ranges` can hold between them, in square points.
+    public func capacity(in ranges: [Range<Int>]) -> CGFloat {
+        var sum: CGFloat = 0
+        for range in ranges {
+            for index in range.clamped(to: limits.indices) { sum += limits[index] }
+        }
+        return sum * configuration.columnWidth
+    }
+
     /// Columns that lie entirely inside a stretch of the edge given relative to column 0.
     public func columnRange(forLocalRange range: ClosedRange<CGFloat>) -> Range<Int> {
         let width = configuration.columnWidth

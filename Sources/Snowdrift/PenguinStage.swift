@@ -135,6 +135,8 @@ final class PenguinStage {
         var hold = CGVector.zero
         var bowledAt: CFTimeInterval = 0
         var startledAt: CFTimeInterval = 0
+        /// How much snow has settled on its head, as a share of all that will lie there.
+        var cap = Ramp()
     }
 
     private struct Board {
@@ -174,6 +176,12 @@ final class PenguinStage {
     /// The windows that are moving and have a penguin on them.
     private var ledges: [Surface.Owner: LedgeMotion] = [:]
     private var isVisible = false
+    /// Too mild for them. They have gone, or are going, and are back when it is cold again.
+    private var isAway = false
+    /// Running while they are hopping off one by one, until the last has gone.
+    private var leaveTimer: Timer?
+    /// How hard it is snowing, for the snow that settles on their heads. Nothing when it is not.
+    private var snowfall: CGFloat = 0
     /// False while the weather is paused: the screen is locked or asleep, and nobody is watching.
     private var isAwake = true
     private var hidesFromScreenCapture: Bool
@@ -204,11 +212,112 @@ final class PenguinStage {
 
     var count: Int { settings.penguins.count }
 
-    /// Shows or hides them all. They are winter creatures, and are out only while it snows.
+    /// Shows or hides them all, at once. Whether they are out at all is also a matter of the
+    /// weather: see `setAway`.
     func setVisible(_ visible: Bool) {
         if !visible, isVisible { saveNow() }
         isVisible = visible
+        if !visible {
+            leaveTimer?.invalidate()
+            leaveTimer = nil
+        }
         sync()
+    }
+
+    /// Says whether it is too mild for penguins. They are winter creatures: when it stops being
+    /// cold they hop off one by one, and when it is cold again they are back where they were.
+    func setAway(_ away: Bool) {
+        guard away != isAway else { return }
+        isAway = away
+        let wereLeaving = leaveTimer != nil
+        leaveTimer?.invalidate()
+        leaveTimer = nil
+        guard isVisible else { return }
+
+        if away {
+            guard !birds.isEmpty else {
+                sync()
+                return
+            }
+            saveNow()
+            // Each carries on with what it was doing until its moment comes.
+            var delay: CFTimeInterval = 0.4
+            for id in order.shuffled(using: &generator) {
+                birds[id]?.figure.leave(after: delay)
+                delay += .random(in: 0.3...0.75, using: &generator)
+            }
+            let timer = Timer(timeInterval: delay + 0.3, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.leaveTimer = nil
+                    self?.sync()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            leaveTimer = timer
+        } else if wereLeaving {
+            // Called back before the last had gone: those that went pop back, and the rest stay.
+            for id in order {
+                birds[id]?.figure.cancelLeaving()
+                birds[id]?.figure.appear()
+            }
+            sync()
+        } else {
+            // Back one by one, where they were.
+            sync()
+            var delay: CFTimeInterval = 0.5
+            for id in order.shuffled(using: &generator) {
+                birds[id]?.figure.comeBack(after: delay)
+                delay += .random(in: 0.3...0.75, using: &generator)
+            }
+        }
+    }
+
+    /// Whether there are penguins on the screen: it is cold enough for them, or the last of them
+    /// has not yet gone.
+    private var areOut: Bool {
+        isVisible && (!isAway || leaveTimer != nil)
+    }
+
+    /// How hard it is snowing, for the snow that settles on their heads. Nothing when it is not snowing.
+    func setSnowfall(_ intensity: CGFloat) {
+        guard intensity != snowfall else { return }
+        snowfall = intensity
+        let now = CACurrentMediaTime()
+        for id in order {
+            guard var bird = birds[id] else { continue }
+            // Only on one that is on its feet: the others get theirs when they are up again.
+            if bird.isFlat { continue }
+            switch bird.doing {
+            case .standing, .walking, .flapping, .gettingUp: break
+            case .sliding, .lying, .falling, .carried: continue
+            }
+            growCap(&bird, at: now)
+            birds[id] = bird
+        }
+    }
+
+    /// Has snow gather on a penguin's head for as long as it is snowing, and no more while it is not.
+    /// - Parameter delay: Seconds from now until it starts to gather.
+    private func growCap(_ bird: inout Bird, at now: CFTimeInterval, after delay: CFTimeInterval = 0) {
+        if let full = SnowCap.fullTime(atIntensity: snowfall, base: SnowCap.penguinTime) {
+            bird.cap.head(to: 1, fullTime: full, at: CGFloat(now + delay))
+        } else {
+            bird.cap.hold(at: CGFloat(now))
+        }
+        bird.figure.showCap(bird.cap, at: now)
+    }
+
+    /// The snow comes off a penguin's head: it flapped, jumped, went over or was picked up.
+    /// - Parameter regrow: Whether it is still on its feet, so that more begins to gather in a moment.
+    private func shedCap(_ bird: inout Bird, at now: CFTimeInterval, regrow: Bool) {
+        let share = bird.cap.value(at: CGFloat(now))
+        bird.cap.set(0, at: CGFloat(now))
+        if regrow {
+            growCap(&bird, at: now, after: 1.5)
+        } else {
+            bird.figure.showCap(bird.cap, at: now)
+        }
+        if share >= SnowCap.leastToFall, !bird.isCovered { bird.figure.shedCap(share) }
     }
 
     /// Says whether the weather is running. While it is paused, with the screen locked or asleep,
@@ -227,6 +336,8 @@ final class PenguinStage {
     func close() {
         saveNow()
         isVisible = false
+        leaveTimer?.invalidate()
+        leaveTimer = nil
         sync()
     }
 
@@ -275,7 +386,7 @@ final class PenguinStage {
 
     /// Makes what is on screen match the settings: a bird for every penguin saved, while they are out.
     func sync() {
-        let wanted = isVisible ? settings.penguins : []
+        let wanted = areOut ? settings.penguins : []
         let ids = Set(wanted.map(\.id))
         for id in Array(birds.keys) where !ids.contains(id) { discard(id) }
         order = wanted.map(\.id)
@@ -294,6 +405,7 @@ final class PenguinStage {
             )
             bird.facing = Bool.random() ? 1 : -1
             figure.setFacing(bird.facing, animated: false)
+            growCap(&bird, at: now)
             birds[penguin.id] = bird
             added = true
         }
@@ -746,7 +858,14 @@ final class PenguinStage {
 
             switch bird.doing {
             case .standing(let until):
-                if isNear {
+                if bird.cap.target >= 1, bird.cap.value(at: CGFloat(now)) >= 1 {
+                    // As much snow as will lie on its head: it shakes it off.
+                    shedCap(&bird, at: now, regrow: true)
+                    bird.figure.shake()
+                    bird.figure.flap(for: 0.6)
+                    bird.doing = .flapping(until: now + 0.8)
+                    birds[id] = bird
+                } else if isNear {
                     // It watches the pointer, and stays put while it is watched.
                     if !pretending { face(&bird, towards: pointer.x - shown.x) }
                     if until < now + 0.8 { bird.doing = .standing(until: now + 0.8) }
@@ -804,6 +923,7 @@ final class PenguinStage {
             bird.doing = .walking(distance: distance, pace: pace, began: now)
         case .flap(let seconds):
             bird.figure.flap(for: CFTimeInterval(seconds))
+            shedCap(&bird, at: now, regrow: true)
             bird.doing = .flapping(until: now + CFTimeInterval(seconds) + 0.2)
         case .turn:
             bird.facing = -bird.facing
@@ -839,6 +959,7 @@ final class PenguinStage {
             bird.startledAt = now
             bird.figure.hop()
             bird.figure.flap(for: 0.7)
+            shedCap(&bird, at: now, regrow: true)
             bird.doing = .flapping(until: now + 0.9)
             birds[id] = bird
             place(id)
@@ -874,6 +995,7 @@ final class PenguinStage {
         guard var bird = birds[id] else { return }
         let now = CACurrentMediaTime()
         fold(&bird, at: now)
+        if !bird.isFlat { shedCap(&bird, at: now, regrow: false) }
         guard let owner = bird.perch, let surface = edge(of: owner, under: bird.spot) else {
             // Nothing under it to slide on: it simply goes flying.
             birds[id] = bird
@@ -944,6 +1066,8 @@ final class PenguinStage {
         bird.figure.standUp()
         bird.doing = .gettingUp(until: now + 0.55)
         steady(&bird)
+        // On its feet again, and the snow starts to settle on it again.
+        growCap(&bird, at: now, after: 0.6)
         birds[id] = bird
     }
 
@@ -955,6 +1079,7 @@ final class PenguinStage {
         guard var bird = birds[id] else { return }
         let now = CACurrentMediaTime()
         fold(&bird, at: now)
+        shedCap(&bird, at: now, regrow: false)
         bird.spot.x += bird.drawn.dx
         bird.spot.y += bird.drawn.dy
         bird.drawn = .zero
@@ -1034,6 +1159,11 @@ final class PenguinStage {
             if wasFlat { birds[id]?.figure.thump() }
         } else {
             bird.figure.squash(hard: flight.impactSpeed > 360)
+            // On its feet, and the snow starts to settle on it again.
+            if var landed = birds[id] {
+                growCap(&landed, at: now, after: 0.6)
+                birds[id] = landed
+            }
         }
     }
 
@@ -1050,6 +1180,8 @@ final class PenguinStage {
 
     /// The penguin at a spot on the screen, in AppKit screen coordinates. The one in front, if two overlap.
     private func penguin(at point: CGPoint) -> String? {
+        // One that is on its way off is not to be caught.
+        guard !isAway else { return nil }
         let now = CACurrentMediaTime()
         return order.reversed().first { id in
             guard let bird = birds[id], !bird.isCovered else { return false }
@@ -1069,6 +1201,7 @@ final class PenguinStage {
         let shown = shownSpot(bird, at: now)
         bird.alarm?.invalidate()
         bird.alarm = nil
+        shedCap(&bird, at: now, regrow: false)
         // Taken from where it is seen to be, and upright in the hand.
         bird.figure.straighten()
         bird.spot = shown
@@ -1122,6 +1255,7 @@ final class PenguinStage {
             bird.figure.setAirborne(false)
             bird.figure.squash(hard: false)
             bird.doing = .standing(until: now + .random(in: 1...2.5))
+            growCap(&bird, at: now, after: 0.6)
             birds[id] = bird
             place(id)
             scheduleSave()
@@ -1144,6 +1278,7 @@ final class PenguinStage {
             fold(&bird, at: now)
             bird.figure.hop(height: 14)
             bird.figure.flap(for: 0.8)
+            shedCap(&bird, at: now, regrow: true)
             bird.doing = .flapping(until: now + 1)
             birds[id] = bird
             place(id)
@@ -1252,10 +1387,13 @@ final class PenguinStage {
             case .ground?: perch = "ground"
             case nil: perch = "nothing"
             }
+            let snow = bird.cap.value(at: CGFloat(now))
             return "penguin \(id.prefix(6)) look \(bird.variant) at \(Int(spot.x.rounded())),\(Int(spot.y.rounded())) "
                 + "on \(perch): \(doing), facing \(bird.facing < 0 ? "left" : "right")"
                 + (bird.isFlat ? ", on its belly" : "") + (bird.isCovered ? ", covered" : "")
+                + (snow > 0.005 ? String(format: ", snow on its head %.0f%%", Double(snow * 100)) : "")
         }
+        if isAway { lines.append(leaveTimer == nil ? "penguins: away until it is cold again" : "penguins: leaving") }
         lines.append("penguins: \(birds.count) out, \(settings.penguins.count) saved, \(boards.count) screen windows, "
             + "\(ledges.count) moving windows watched, \(mindTimer == nil ? "not being looked in on" : "looked in on ten times a second")")
         return lines
@@ -1311,6 +1449,24 @@ final class PenguinStage {
                 + "clicks land on it across, 120 pt left to 120 pt right [\(across)]; "
                 + "up its middle, feet to 120 pt above [\(up)]; 300 pt away \(far ? "yes" : "no")"
                 + (inFront.isEmpty ? "" : "; windows in front of it that take the click first: \(inFront.map(String.init).joined(separator: ", "))")
+        }
+    }
+
+    /// Developer aid: puts this share of a full cap of snow on every penguin's head. It then goes
+    /// on gathering, if it is snowing; at 1 the penguin shakes it off when it next stands still.
+    func debugCap(to share: CGFloat) {
+        let now = CACurrentMediaTime()
+        for id in order {
+            guard var bird = birds[id] else { continue }
+            bird.cap.set(share, at: CGFloat(now))
+            if share < 1 {
+                growCap(&bird, at: now)
+            } else {
+                // Full, and known to be: `think` goes by where it is heading.
+                bird.cap.head(to: 1, fullTime: 1, at: CGFloat(now))
+                bird.figure.showCap(bird.cap, at: now)
+            }
+            birds[id] = bird
         }
     }
 

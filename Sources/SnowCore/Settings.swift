@@ -41,6 +41,7 @@ public final class Settings {
         case weatherRhythm
         case weatherChangedAt
         case penguins
+        case iceAndFrost
     }
 
     /// Posted on the main thread after any value changes. `object` is the `Settings` instance.
@@ -77,6 +78,7 @@ public final class Settings {
             Key.shortcutKeys.rawValue: ShortcutModifiers.controlOption.rawValue,
             Key.gustyWind.rawValue: true,
             Key.weatherRhythm.rawValue: WeatherRhythm.off.rawValue,
+            Key.iceAndFrost.rawValue: true,
         ])
     }
 
@@ -225,6 +227,13 @@ public final class Settings {
     public var gustyWind: Bool {
         get { defaults.bool(forKey: Key.gustyWind.rawValue) }
         set { set(newValue, for: .gustyWind) }
+    }
+
+    /// Whether icicles grow under the windows that snow lies on, and frost creeps in from the
+    /// corners of the screen in a heavy fall.
+    public var iceAndFrost: Bool {
+        get { defaults.bool(forKey: Key.iceAndFrost.rawValue) }
+        set { set(newValue, for: .iceAndFrost) }
     }
 
     /// Whether the weather changes by itself, and how.

@@ -2,12 +2,16 @@ import AppKit
 import QuartzCore
 import SnowCore
 
-/// Draws a `RainField`.
+/// Draws a `RainField`, and the water the rain leaves lying about: a `RainWater`.
 ///
 /// Every drop falls the same lane over and over, so each is one layer with one repeating animation,
 /// and a second layer for the ring it leaves where it lands. Once started they need nothing more
 /// from the app. Work is only done when a window moves, the wind changes, or a few drops are
 /// given new lanes to keep the rain from looking fixed.
+///
+/// The water is a thin film on each window top and the Dock, drawn as one shape an edge and
+/// redrawn a couple of times a second as it deepens, and a few puddles along the bottom of the
+/// screen. Drips from the end of an edge are layers handed their fall once.
 @MainActor
 final class RainEffect: EffectEngine {
     let layer = CALayer()
@@ -37,6 +41,54 @@ final class RainEffect: EffectEngine {
     /// The squall's push as it was last applied, in points per second.
     private var gust: CGFloat = 0
 
+    // The water the rain leaves.
+    private var water: RainWater
+    private let puddleLayer = CALayer()
+    private let filmLayer = CALayer()
+    private let drips = Drips()
+
+    private struct FilmShape {
+        let container: CALayer
+        let body: CAShapeLayer
+        let shine: CAShapeLayer
+        /// Where the film was last placed, and how far it was last drawn slid along its edge.
+        var position = CGPoint(x: CGFloat.infinity, y: CGFloat.infinity)
+        var slide: CGFloat = 0
+        var revision = -1
+        var disturbance = -1
+        var lastBuild: CGFloat = -1
+    }
+
+    private var filmShapes: [Surface.Owner: FilmShape] = [:]
+    /// Where the top edge of each window being moved right now really is, frame by frame.
+    private var followed: [Surface.Owner: CGPoint] = [:]
+    private var puddleShapes: [CALayer] = []
+    private var shownPuddles = -1
+    private var lastPuddleBuild: CGFloat = -1
+    private let puddleImage = Artwork.puddle()
+    private let frozenPuddleImage = Artwork.puddle(frozen: true)
+    /// Whether the water is drawn as ice.
+    private var looksFrozen = false
+    /// Where each lane of rain ends, on which edge, and how many drops a second come down it.
+    private var lanes: [(owner: Surface.Owner, x: CGFloat, rate: CGFloat)] = []
+
+    /// What the weather that took over is doing to the water: nil while it is still raining.
+    private var aftermath: Aftermath?
+    /// When the last of the rain has faded from the sky, on the layer's clock.
+    private var rainGoneAt: CFTimeInterval?
+    /// When water that has turned to ice starts to go, and when it has gone, in the water's time.
+    private var iceGoesAt: CGFloat?
+    private var iceGoneAt: CGFloat?
+
+    /// A film is drawn this much deeper than it is, to be seen at all: it is a few points of water.
+    private static let filmLift: CGFloat = 1.5
+    /// Films and puddles that are only deepening are redrawn at most this often.
+    private static let waterInterval: CGFloat = 0.5
+    /// Seconds the rain takes to thin out and stop when the weather changes.
+    private static let stopDuration: CFTimeInterval = 1.4
+    /// Seconds ice takes to fade once its time is up.
+    private static let iceFade: CGFloat = 4
+
     /// Sideways speed a full wind setting gives the rain, in points per second.
     private static let fullWind: CGFloat = 420
     private static let splashDuration: Double = 0.28
@@ -46,13 +98,18 @@ final class RainEffect: EffectEngine {
 
     init(size: CGSize) {
         field = RainField(size: size)
+        water = RainWater(size: size)
         clock = LayerClock(layer: layer)
-        for sublayer in [layer, rippleLayer, streakLayer] {
+        for sublayer in [layer, puddleLayer, filmLayer, rippleLayer, streakLayer, drips.layer] {
             sublayer.actions = CALayer.noImplicitAnimations
             sublayer.frame = CGRect(origin: .zero, size: size)
         }
+        // Water lies under the rain that is falling on it; drips fall in front of both.
+        layer.addSublayer(puddleLayer)
+        layer.addSublayer(filmLayer)
         layer.addSublayer(rippleLayer)
         layer.addSublayer(streakLayer)
+        layer.addSublayer(drips.layer)
 
         sheetLayer.actions = CALayer.noImplicitAnimations
         sheetLayer.frame = CGRect(origin: .zero, size: size)
@@ -114,8 +171,10 @@ final class RainEffect: EffectEngine {
         sync()
     }
 
-    /// Rain runs itself; this is only how often it notices that windows have moved.
-    let updatesPerSecond = 5
+    /// Rain runs itself; this is only how often it notices that windows have moved, and how often
+    /// the water it leaves is looked at. Water sliding along a window that was jerked from under
+    /// it is the one thing that has to be kept up with.
+    var updatesPerSecond: Int { water.hasMotion ? 30 : 5 }
 
     var options = EffectOptions() {
         didSet {
@@ -131,23 +190,54 @@ final class RainEffect: EffectEngine {
         }
     }
 
-    var contentsScale: CGFloat = 2
+    var contentsScale: CGFloat = 2 {
+        didSet {
+            drips.contentsScale = contentsScale
+            for shape in filmShapes.values {
+                shape.body.contentsScale = contentsScale
+                shape.shine.contentsScale = contentsScale
+            }
+        }
+    }
 
     func resize(to size: CGSize) {
         field.resize(to: size)
+        water.resize(to: size)
         CALayer.withoutAnimation {
-            for sublayer in [layer, rippleLayer, streakLayer, sheetLayer, boltLayer] {
+            for sublayer in [layer, puddleLayer, filmLayer, rippleLayer, streakLayer, drips.layer, sheetLayer, boltLayer] {
                 sublayer.frame = CGRect(origin: .zero, size: size)
             }
         }
         sync()
+        shownPuddles = -1
+        syncWater()
     }
 
     func surfacesDidChange(_ surfaces: [Surface], velocities: [Surface.Owner: CGVector]) {
+        // The falling rain takes the change in at its next wake-up. The water lying on a window
+        // is told now: how hard the window was jerked is worked out from when its readings came.
         pendingSurfaces = surfaces
+        catchUpWater()
+        water.setSurfaces(surfaces, velocities: velocities)
+        syncWater()
+    }
+
+    func follow(_ owner: Surface.Owner, to origin: CGPoint?) {
+        guard followed[owner] != origin else { return }
+        followed[owner] = origin
+        guard var shape = filmShapes[owner], let state = water.films[owner] else { return }
+        let position = origin ?? CGPoint(x: state.surface.originX, y: state.surface.y)
+        guard shape.position != position else { return }
+        shape.container.position = position
+        shape.position = position
+        filmShapes[owner] = shape
     }
 
     func advance() {
+        if aftermath != nil {
+            advanceAftermath()
+            return
+        }
         if let surfaces = pendingSurfaces {
             pendingSurfaces = nil
             field.setSurfaces(surfaces)
@@ -156,6 +246,9 @@ final class RainEffect: EffectEngine {
         // A few new lanes each time, so the whole pattern turns over every ten seconds or so.
         field.reseed(max(1, field.drops.count / 50))
         sync()
+        refreshLanes()
+        catchUpWater()
+        syncWater()
 
         if options.lightning {
             let now = clock.now
@@ -240,6 +333,31 @@ final class RainEffect: EffectEngine {
     }
 
     func reset() {
+        removeRain()
+        water.reset()
+        drips.reset()
+        CALayer.withoutAnimation {
+            for shape in filmShapes.values { shape.container.removeFromSuperlayer() }
+            for shape in puddleShapes { shape.removeFromSuperlayer() }
+            for sublayer in [streakLayer, rippleLayer, filmLayer, puddleLayer] {
+                sublayer.removeAllAnimations()
+                sublayer.opacity = 1
+            }
+        }
+        filmShapes.removeAll()
+        puddleShapes.removeAll()
+        shownPuddles = -1
+        aftermath = nil
+        rainGoneAt = nil
+        iceGoesAt = nil
+        iceGoneAt = nil
+        looksFrozen = false
+        water.isFrozen = false
+        water.isDrying = false
+    }
+
+    /// Takes every falling drop out of the sky.
+    private func removeRain() {
         CALayer.withoutAnimation {
             for sublayer in streaks + ripples {
                 sublayer.removeAllAnimations()
@@ -261,14 +379,53 @@ final class RainEffect: EffectEngine {
 
     var debugSummary: String {
         let splashing = field.drops.filter(\.splashes).count
-        return "drops=\(field.drops.count)/\(field.targetCount) splashing=\(splashing) surfaces=\(field.surfaces.count) "
-            + "lightning=\(strikes) slant=\(Int(field.slant)) gust=\(Int(gust))"
+        var state = ""
+        if aftermath != nil { state += streaks.isEmpty ? " stopped" : " stopping" }
+        if water.isFrozen { state += " frozen" }
+        if water.isDrying { state += " drying" }
+        return "drops=\(streaks.count)/\(field.targetCount) splashing=\(splashing) surfaces=\(field.surfaces.count) "
+            + "lightning=\(strikes) slant=\(Int(field.slant)) gust=\(Int(gust)) "
+            + "water=\(Int(water.totalFilmArea)) puddles=\(Int(water.puddles.totalVolume)) "
+            + "drips=\(drips.count(at: clock.now))" + state
+    }
+
+    func debugLayDown(depth: CGFloat) {
+        catchUpWater()
+        // A full film is three points deep; anything asked for beyond that runs off as it would.
+        water.layDown(depth: depth)
+        syncWater()
+    }
+
+    func debugLines() -> [String] {
+        var lines = water.films.map { owner, state -> String in
+            let surface = state.surface
+            return "water \(owner): x=\(Int(surface.originX)) y=\(Int(surface.y)) width=\(Int(surface.width)) "
+                + String(format: "area=%.0f visible=%.0f", Double(state.film.totalArea), Double(state.visibleArea))
+                + (state.isInMotion ? " moving" : "")
+        }.sorted()
+        let showing = water.puddles.hollows.filter { $0.shownHalfWidth > 0 }
+        if !showing.isEmpty {
+            let widths = showing.map { "\(Int($0.center))±\(Int($0.shownHalfWidth))" }.joined(separator: " ")
+            lines.append("puddles: \(widths)")
+        }
+        return lines
+    }
+
+    func debugWatch(_ owner: Surface.Owner) -> String? {
+        guard let state = water.films[owner], let shape = filmShapes[owner] else { return nil }
+        let drawn = (shape.container.presentation() ?? shape.container).position
+        return String(
+            format: "x=%.1f y=%.1f edgeX=%.1f edgeY=%.1f area=%.0f visible=%.0f drips=%d moving=%d",
+            Double(drawn.x), Double(drawn.y), Double(state.surface.originX), Double(state.surface.y),
+            Double(state.film.totalArea), Double(state.visibleArea), drips.count(at: clock.now), state.isInMotion ? 1 : 0
+        )
     }
 
     /// Rain has no step-by-step simulation to drift from, so there is nothing to compare.
     var debugDeviation: CGFloat { 0 }
 
     func debugDraw(in context: CGContext) {
+        drawWater(in: context)
         let sheetShown = CGFloat((sheetLayer.presentation() ?? sheetLayer).opacity)
         if sheetShown > 0.001, let tint = sheetLayer.backgroundColor {
             context.setAlpha(sheetShown)
@@ -288,9 +445,10 @@ final class RainEffect: EffectEngine {
             context.restoreGState()
         }
         context.setLineCap(.round)
+        let rainShown = (streakLayer.presentation() ?? streakLayer).opacity
         for (index, streak) in streaks.enumerated() where index < field.drops.count {
             let presented = streak.presentation() ?? streak
-            guard presented.opacity > 0.01 else { continue }
+            guard presented.opacity * rainShown > 0.01 else { continue }
             let drop = field.drops[index]
             let dx = drop.end.x - drop.start.x
             let dy = drop.end.y - drop.start.y
@@ -299,7 +457,7 @@ final class RainEffect: EffectEngine {
                 x: presented.position.x - dx / length * drop.length,
                 y: presented.position.y - dy / length * drop.length
             )
-            context.setStrokeColor(CGColor(srgbRed: 0.8, green: 0.88, blue: 1, alpha: CGFloat(presented.opacity)))
+            context.setStrokeColor(CGColor(srgbRed: 0.8, green: 0.88, blue: 1, alpha: CGFloat(presented.opacity * rainShown)))
             context.setLineWidth(Self.streakWidth)
             context.move(to: tail)
             context.addLine(to: presented.position)
@@ -307,21 +465,417 @@ final class RainEffect: EffectEngine {
         }
         for ripple in ripples {
             let presented = ripple.presentation() ?? ripple
-            guard !ripple.isHidden, presented.opacity > 0.01, let rippleImage else { continue }
+            guard !ripple.isHidden, presented.opacity * rainShown > 0.01, let rippleImage else { continue }
             let scale = presented.affineTransform().a
             let width = presented.bounds.width * scale
             let height = presented.bounds.height * scale
-            context.setAlpha(CGFloat(presented.opacity))
+            context.setAlpha(CGFloat(presented.opacity * rainShown))
             context.draw(rippleImage, in: CGRect(
                 x: presented.position.x - width / 2, y: presented.position.y - height / 2, width: width, height: height
             ))
         }
         context.setAlpha(1)
+        drips.debugDraw(in: context, at: clock.now)
+    }
+
+    // MARK: - Water
+
+    /// Brings the water up to the present: the rain that has fallen since it was last looked at
+    /// lands, and everything lying about settles, drips and dries.
+    private func catchUpWater() {
+        var behind = clock.lag(behind: water.time)
+        guard behind <= 1, behind >= -0.1 else {
+            // The app was held up for a long moment. Carry on from here.
+            clock.realign(to: water.time)
+            return
+        }
+        guard behind > 0.0005 else { return }
+        if aftermath == nil { water.rain(lanes, for: CGFloat(behind)) }
+        while behind > 0.0005 {
+            let step = min(behind, 0.05)
+            water.step(deltaTime: CGFloat(step))
+            behind -= step
+        }
+    }
+
+    /// Notes where every lane of rain ends, for the water to be told how much lands where.
+    private func refreshLanes() {
+        lanes.removeAll(keepingCapacity: true)
+        for drop in field.drops {
+            guard let owner = drop.landsOn else { continue }
+            let cycle = drop.fallDuration + CGFloat(Self.splashDuration) + drop.pause
+            guard cycle > 0.05 else { continue }
+            lanes.append((owner, drop.end.x, 1 / cycle))
+        }
+    }
+
+    /// Shows what the water has been up to since the last look: drips set off, films that have
+    /// deepened or slid, puddles that have spread.
+    private func syncWater() {
+        let drops = water.drainDrops()
+        let filmsChanged = filmsNeedSync()
+        let puddlesChanged = shownPuddles != water.puddles.revision
+            && (shownPuddles < 0 || water.time - lastPuddleBuild >= Self.waterInterval)
+        guard !drops.isEmpty || filmsChanged || puddlesChanged else { return }
+
+        CALayer.withoutAnimation {
+            if filmsChanged { syncFilms() }
+            if puddlesChanged { syncPuddles() }
+        }
+        let now = clock.now
+        for drop in drops {
+            drips.fall(
+                from: drop.start, velocity: drop.velocity, gravity: water.configuration.gravity,
+                duration: drop.duration, size: min(max((drop.area / 12).squareRoot(), 0.75), 1.9),
+                lands: drop.lands, at: now, frameRate: frameRateRange
+            )
+        }
+    }
+
+    private func filmsNeedSync() -> Bool {
+        if filmShapes.count != water.films.count { return true }
+        for (owner, state) in water.films {
+            guard let shape = filmShapes[owner] else { return true }
+            let position = followed[owner] ?? CGPoint(x: state.surface.originX, y: state.surface.y)
+            if shape.position != position || shape.disturbance != state.disturbance || shape.slide != state.offset {
+                return true
+            }
+            if shape.revision != state.revision, water.time - shape.lastBuild >= Self.waterInterval { return true }
+        }
+        return false
+    }
+
+    private func syncFilms() {
+        for (owner, shape) in filmShapes where water.films[owner] == nil {
+            shape.container.removeFromSuperlayer()
+            filmShapes[owner] = nil
+        }
+        for (owner, state) in water.films {
+            var shape = filmShapes[owner] ?? makeFilmShape()
+            // A film follows its window at once; only its outline waits for the next redraw.
+            let position = followed[owner] ?? CGPoint(x: state.surface.originX, y: state.surface.y)
+            if shape.position != position {
+                shape.container.position = position
+                shape.position = position
+            }
+            // Water sliding along its edge moves smoothly, not a column at a time.
+            if shape.slide != state.offset {
+                shape.body.position = CGPoint(x: state.offset, y: 0)
+                shape.shine.position = CGPoint(x: state.offset, y: 0)
+                shape.slide = state.offset
+            }
+            let disturbed = shape.disturbance != state.disturbance
+            let due = water.time - shape.lastBuild >= Self.waterInterval
+            if disturbed || (shape.revision != state.revision && due) {
+                let outline = Self.outline(of: state.film, on: state.surface)
+                shape.body.path = outline.body
+                shape.shine.path = outline.shine
+                shape.revision = state.revision
+                shape.disturbance = state.disturbance
+                shape.lastBuild = water.time
+            }
+            filmShapes[owner] = shape
+        }
+    }
+
+    /// A film is a filled shape, and a line of light lying along the top of it.
+    private func makeFilmShape() -> FilmShape {
+        let body = CAShapeLayer()
+        let shine = CAShapeLayer()
+        for part in [body, shine] {
+            part.actions = CALayer.noImplicitAnimations
+            part.contentsScale = contentsScale
+        }
+        body.strokeColor = nil
+        body.lineWidth = 0
+        shine.fillColor = nil
+        shine.lineWidth = 0.9
+        shine.lineCap = .round
+        shine.lineJoin = .round
+        Self.style(body: body, shine: shine, frozen: looksFrozen)
+
+        let container = CALayer()
+        container.actions = CALayer.noImplicitAnimations
+        container.addSublayer(body)
+        container.addSublayer(shine)
+        filmLayer.addSublayer(container)
+        return FilmShape(container: container, body: body, shine: shine)
+    }
+
+    private static func style(body: CAShapeLayer, shine: CAShapeLayer, frozen: Bool) {
+        if frozen {
+            body.fillColor = CGColor(srgbRed: 0.87, green: 0.93, blue: 1, alpha: 0.93)
+            shine.strokeColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.95)
+        } else {
+            body.fillColor = CGColor(srgbRed: 0.46, green: 0.66, blue: 0.95, alpha: 0.62)
+            shine.strokeColor = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85)
+        }
+    }
+
+    /// Draws the water as ice, or as water again.
+    private func setLooksFrozen(_ frozen: Bool) {
+        guard frozen != looksFrozen else { return }
+        looksFrozen = frozen
+        CALayer.withoutAnimation {
+            for shape in filmShapes.values { Self.style(body: shape.body, shine: shape.shine, frozen: frozen) }
+            for shape in puddleShapes { shape.contents = frozen ? frozenPuddleImage : puddleImage }
+        }
+    }
+
+    /// The outline of the visible parts of a film, and the line of light along it, relative to
+    /// the film's column 0 on the edge.
+    private static func outline(of film: WaterFilm, on surface: Surface) -> (body: CGPath?, shine: CGPath?) {
+        let body = CGMutablePath()
+        let shine = CGMutablePath()
+        let width = film.configuration.columnWidth
+        let depths = film.depths
+        let threshold: CGFloat = 0.12
+        let base: CGFloat = -0.75 // Tucked slightly under the edge so no gap shows.
+
+        // Averaging with the neighbours rounds off the bead each drop leaves.
+        func height(_ index: Int) -> CGFloat {
+            let left = index > 0 ? depths[index - 1] : 0
+            let right = index + 1 < depths.count ? depths[index + 1] : 0
+            return (left + 2 * depths[index] + right) / 4 * filmLift
+        }
+
+        func addRun(_ run: Range<Int>) {
+            let left = CGFloat(run.lowerBound) * width
+            let right = CGFloat(run.upperBound) * width
+            body.move(to: CGPoint(x: left, y: base))
+            body.addLine(to: CGPoint(x: left, y: 0))
+            var previous = CGPoint(x: left, y: 0)
+            var lit = false
+            for index in run {
+                let point = CGPoint(x: (CGFloat(index) + 0.5) * width, y: height(index))
+                body.addQuadCurve(
+                    to: CGPoint(x: (previous.x + point.x) / 2, y: (previous.y + point.y) / 2),
+                    control: previous
+                )
+                previous = point
+                // The light lies on water deep enough to have a top to it, and stops short of the ends.
+                if point.y > 1.1, index > run.lowerBound, index < run.upperBound - 1 {
+                    let glint = CGPoint(x: point.x, y: point.y * 0.68)
+                    if lit { shine.addLine(to: glint) } else { shine.move(to: glint) }
+                    lit = true
+                } else {
+                    lit = false
+                }
+            }
+            let end = CGPoint(x: right, y: 0)
+            body.addQuadCurve(to: CGPoint(x: (previous.x + end.x) / 2, y: previous.y / 2), control: previous)
+            body.addLine(to: end)
+            body.addLine(to: CGPoint(x: right, y: base))
+            body.closeSubpath()
+        }
+
+        for stretch in surface.exposed {
+            let columns = film.columnRange(
+                forLocalRange: (stretch.lowerBound - surface.originX)...(stretch.upperBound - surface.originX)
+            )
+            var runStart: Int?
+            for index in columns {
+                if depths[index] > threshold {
+                    if runStart == nil { runStart = index }
+                } else if let start = runStart {
+                    addRun(start..<index)
+                    runStart = nil
+                }
+            }
+            if let start = runStart { addRun(start..<columns.upperBound) }
+        }
+        return (body.isEmpty ? nil : body, shine.isEmpty ? nil : shine)
+    }
+
+    /// Puddles lie along the bottom of the screen, seen from a little above: each a flat oval
+    /// that fades in as the first rain gathers and widens as its hollow fills.
+    private func syncPuddles() {
+        let hollows = water.puddles.hollows
+        let ground = water.surfaces.first { $0.owner == .ground }?.y ?? 0
+        while puddleShapes.count > hollows.count { puddleShapes.removeLast().removeFromSuperlayer() }
+        while puddleShapes.count < hollows.count {
+            let shape = CALayer()
+            shape.actions = CALayer.noImplicitAnimations
+            shape.contents = looksFrozen ? frozenPuddleImage : puddleImage
+            shape.contentsScale = contentsScale
+            shape.isHidden = true
+            puddleLayer.addSublayer(shape)
+            puddleShapes.append(shape)
+        }
+        for (index, hollow) in hollows.enumerated() {
+            let shape = puddleShapes[index]
+            let frame = Self.puddleFrame(of: hollow, ground: ground)
+            let shown = frame != nil
+            if shape.isHidden == shown { shape.isHidden = !shown }
+            guard shown, let frame else { continue }
+            if shape.frame != frame { shape.frame = frame }
+            let opacity = Float(min(1, hollow.fill * 8))
+            if shape.opacity != opacity { shape.opacity = opacity }
+        }
+        shownPuddles = water.puddles.revision
+        lastPuddleBuild = water.time
+    }
+
+    /// Where a puddle is drawn: nil while its hollow is as good as dry.
+    private static func puddleFrame(of hollow: GroundPuddles.Hollow, ground: CGFloat) -> CGRect? {
+        let half = hollow.shownHalfWidth
+        guard half > 0 else { return nil }
+        let height = min(max(half * 0.2, 3), 13)
+        return CGRect(x: hollow.center - half, y: ground + 0.5, width: half * 2, height: height)
+    }
+
+    /// Debugging: draws the water where it is shown at this instant.
+    private func drawWater(in context: CGContext) {
+        let puddlesShown = CGFloat((puddleLayer.presentation() ?? puddleLayer).opacity)
+        if let image = looksFrozen ? frozenPuddleImage : puddleImage {
+            for shape in puddleShapes where !shape.isHidden {
+                context.setAlpha(CGFloat(shape.opacity) * puddlesShown)
+                context.draw(image, in: shape.frame)
+            }
+        }
+        let filmsShown = CGFloat((filmLayer.presentation() ?? filmLayer).opacity)
+        context.setAlpha(filmsShown)
+        for shape in filmShapes.values {
+            let origin = shape.container.position
+            context.saveGState()
+            context.translateBy(x: origin.x + shape.body.position.x, y: origin.y + shape.body.position.y)
+            if let path = shape.body.path, let color = shape.body.fillColor {
+                context.addPath(path)
+                context.setFillColor(color)
+                context.fillPath()
+            }
+            if let path = shape.shine.path, let color = shape.shine.strokeColor {
+                context.addPath(path)
+                context.setStrokeColor(color)
+                context.setLineWidth(shape.shine.lineWidth)
+                context.setLineCap(.round)
+                context.strokePath()
+            }
+            context.restoreGState()
+        }
+        context.setAlpha(1)
+    }
+
+    // MARK: - When the weather changes
+
+    func windDown(under kind: EffectKind) {
+        guard kind != .rain else { return }
+        catchUpWater()
+        if aftermath == nil {
+            // The rain thins out and stops. The sky is cleared once the last of it has faded.
+            let now = clock.now
+            for sublayer in [streakLayer, rippleLayer] {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                fade.toValue = 0
+                fade.duration = Self.stopDuration
+                fade.beginTime = now
+                fade.fillMode = .forwards
+                fade.isRemovedOnCompletion = false
+                sublayer.add(fade, forKey: "stop")
+            }
+            rainGoneAt = now + Self.stopDuration
+            nextLightning = nil
+        }
+
+        let fate = Handover.water(under: kind)
+        aftermath = fate
+        switch fate {
+        case .keeps:
+            water.isFrozen = false
+            water.isDrying = false
+            iceGoesAt = nil
+        case .freezes(let seconds):
+            // The water turns to ice where it lies, and in time the snow buries it.
+            water.isFrozen = true
+            water.isDrying = false
+            if iceGoesAt == nil, iceGoneAt == nil { iceGoesAt = water.time + seconds }
+        case .goes(let seconds):
+            water.isFrozen = false
+            water.isDrying = true
+            water.configuration.dryTime = seconds
+            iceGoesAt = nil
+            if iceGoneAt != nil { restoreWaterLayers() }
+        }
+        setLooksFrozen(water.isFrozen)
+        syncWater()
+    }
+
+    func revive() {
+        guard aftermath != nil else { return }
+        aftermath = nil
+        rainGoneAt = nil
+        iceGoesAt = nil
+        water.isFrozen = false
+        water.isDrying = false
+        CALayer.withoutAnimation {
+            for sublayer in [streakLayer, rippleLayer] { sublayer.removeAnimation(forKey: "stop") }
+        }
+        restoreWaterLayers()
+        setLooksFrozen(false)
+        // The windows may have moved while it was not raining.
+        if let surfaces = pendingSurfaces {
+            pendingSurfaces = nil
+            field.setSurfaces(surfaces)
+        }
+        sync()
+        syncWater()
+    }
+
+    var isSpent: Bool {
+        aftermath != nil && streaks.isEmpty && water.isDry && drips.count(at: clock.now) == 0
+    }
+
+    /// Ice that was fading is in full view again.
+    private func restoreWaterLayers() {
+        iceGoneAt = nil
+        CALayer.withoutAnimation {
+            for sublayer in [filmLayer, puddleLayer] { sublayer.removeAnimation(forKey: "thaw") }
+        }
+    }
+
+    /// A wake-up after the rain has stopped: only the water it left needs looking at.
+    private func advanceAftermath() {
+        if let gone = rainGoneAt, clock.now >= gone {
+            rainGoneAt = nil
+            removeRain()
+        }
+        catchUpWater()
+        syncWater()
+
+        if let goes = iceGoesAt, water.time >= goes {
+            // Its time is up: by now the snow has had a minute to cover it, and it fades.
+            iceGoesAt = nil
+            iceGoneAt = water.time + Self.iceFade
+            let now = clock.now
+            for sublayer in [filmLayer, puddleLayer] {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                fade.toValue = 0
+                fade.duration = Double(Self.iceFade)
+                fade.beginTime = now
+                fade.fillMode = .forwards
+                fade.isRemovedOnCompletion = false
+                sublayer.add(fade, forKey: "thaw")
+            }
+        }
+        if let gone = iceGoneAt, water.time >= gone {
+            water.reset()
+            CALayer.withoutAnimation {
+                for shape in filmShapes.values { shape.container.removeFromSuperlayer() }
+                for shape in puddleShapes { shape.isHidden = true }
+            }
+            filmShapes.removeAll()
+            shownPuddles = water.puddles.revision
+            restoreWaterLayers()
+        }
     }
 
     // MARK: - Layers
 
     private func sync() {
+        // Once the rain has stopped there is nothing to start.
+        guard aftermath == nil else { return }
         let count = field.drops.count
         let needsLayers = streaks.count != count
         let stale = (0..<min(count, revisions.count)).filter { revisions[$0] != field.drops[$0].revision }

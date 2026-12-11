@@ -521,3 +521,32 @@ struct WeatherSceneTests {
         #expect(scene == WeatherScene.allCases[0])
     }
 }
+
+@Suite("Settings for version 3")
+struct VersionThreeSettingsTests {
+    private func makeSettings() -> (Settings, UserDefaults) {
+        let defaults = InMemoryDefaults()
+        return (Settings(defaults: defaults), defaults)
+    }
+
+    @Test func iciclesAndFrostAreOnUntilSwitchedOff() {
+        let (settings, _) = makeSettings()
+        #expect(settings.iceAndFrost)
+    }
+
+    @Test func switchingThemOffIsRememberedAndAnnouncedOnce() {
+        let (settings, defaults) = makeSettings()
+        let heard = Announcements(of: settings)
+
+        settings.iceAndFrost = false
+        #expect(heard.count == 1)
+        #expect(!Settings(defaults: defaults).iceAndFrost)
+
+        // Saying the same again changes nothing, and nobody is told.
+        settings.iceAndFrost = false
+        #expect(heard.count == 1)
+        settings.iceAndFrost = true
+        #expect(heard.count == 2)
+        #expect(Settings(defaults: defaults).iceAndFrost)
+    }
+}
