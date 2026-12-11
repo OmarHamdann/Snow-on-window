@@ -13,6 +13,10 @@ typealias Settings = SnowCore.Settings
 final class SettingsModel: ObservableObject {
     let settings: Settings
     let actions: WinterMenuActions
+    /// What is known of the real weather, for the rows that show it.
+    let weather: RealWeatherService
+    /// The search for a town to match the weather of.
+    let townFinder = TownFinder()
     private let status: () -> OverlayManager.Status
     private let shortcutProblems: () -> [ShortcutAction]
     private let loginItem = LoginItem()
@@ -27,11 +31,13 @@ final class SettingsModel: ObservableObject {
         settings: Settings,
         status: @escaping () -> OverlayManager.Status,
         actions: WinterMenuActions,
+        weather: RealWeatherService,
         shortcutProblems: @escaping () -> [ShortcutAction]
     ) {
         self.settings = settings
         self.status = status
         self.actions = actions
+        self.weather = weather
         self.shortcutProblems = shortcutProblems
 
         let center = NotificationCenter.default
@@ -88,6 +94,37 @@ final class SettingsModel: ObservableObject {
                 if let scene = $0 { actions.chooseScene(scene) }
             }
         )
+    }
+
+    /// The month of the user's own day, and the day of that month.
+    var ownMonth: Binding<Int> {
+        Binding(
+            get: { [settings] in settings.ownDay.month },
+            // A day the new month has not got becomes its last.
+            set: { [settings] in settings.ownDay = MonthDay(month: $0, day: settings.ownDay.day) }
+        )
+    }
+
+    var ownDayOfMonth: Binding<Int> {
+        Binding(
+            get: { [settings] in settings.ownDay.day },
+            set: { [settings] in settings.ownDay = MonthDay(month: settings.ownDay.month, day: $0) }
+        )
+    }
+
+    /// What a month is called in the language the app is showing.
+    func monthName(_ month: Int) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: Localizer.shared.language.rawValue)
+        let names = calendar.standaloneMonthSymbols
+        return names.indices.contains(month - 1) ? names[month - 1] : "\(month)"
+    }
+
+    /// A day of the month, in that language's own digits.
+    func dayName(_ day: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: Localizer.shared.language.rawValue)
+        return formatter.string(from: NSNumber(value: day)) ?? "\(day)"
     }
 
     var wind: Binding<Double> {

@@ -37,6 +37,37 @@ struct WallpaperLibraryTests {
         #expect(big.deletingLastPathComponent().path == library.directory.path)
     }
 
+    @Test func eachSkyHasItsOwnFileAndTheDaytimeSkyIsThePlainOne() {
+        let size = CGSize(width: 2940, height: 1912)
+        let plain = library.fileURL(for: .snow, pixelSize: size)
+        // By day the painting is the one made with no sky in mind, so it is not painted twice.
+        #expect(library.fileURL(for: .snow, sky: SkyLook(part: .day, moonStep: 9), pixelSize: size) == plain)
+        #expect(library.fileURL(for: .snow, sky: nil, pixelSize: size) == plain)
+        #expect(library.fileURL(for: .snow, sky: SkyLook(part: .dawn, moonStep: 9), pixelSize: size).lastPathComponent
+            == "snow-dawn-v1-2940x1912.jpg")
+        #expect(library.fileURL(for: .snow, sky: SkyLook(part: .dusk, moonStep: 9), pixelSize: size).lastPathComponent
+            == "snow-dusk-v1-2940x1912.jpg")
+        // A night painting is of one night's moon, and of one side of the equator.
+        #expect(library.fileURL(for: .snow, sky: SkyLook(part: .night, moonStep: 9), pixelSize: size).lastPathComponent
+            == "snow-night-m09-v1-2940x1912.jpg")
+        #expect(library.fileURL(for: .fog, sky: SkyLook(part: .night, moonStep: 14, southern: true), pixelSize: size).lastPathComponent
+            == "fog-night-m14s-v1-2940x1912.jpg")
+        // All of them are the library's own.
+        #expect(library.contains(library.fileURL(for: .clear, sky: SkyLook(part: .night, moonStep: 27), pixelSize: size)))
+    }
+
+    @Test func nightPaintingsOfAnotherMoonAreTheOnesToClearOut() {
+        let names = [
+            "snow-v1-2940x1912.jpg", "snow-dawn-v1-2940x1912.jpg", "snow-night-m09-v1-2940x1912.jpg",
+            "snow-night-m10-v1-2940x1912.jpg", "fog-night-m09s-v1-1920x1080.jpg", "aurora-night-m27-v1-2940x1912.jpg",
+            "notes.txt", "odd-night-mxx.jpg",
+        ]
+        #expect(WallpaperLibrary.nightPaintings(in: names, notOf: 9)
+            == ["snow-night-m10-v1-2940x1912.jpg", "aurora-night-m27-v1-2940x1912.jpg"])
+        #expect(WallpaperLibrary.nightPaintings(in: names, notOf: 3).count == 4)
+        #expect(WallpaperLibrary.nightPaintings(in: [], notOf: 0).isEmpty)
+    }
+
     @Test func knowsItsOwnPaintingsFromTheUsersPictures() {
         #expect(library.contains(library.fileURL(for: .rain, pixelSize: CGSize(width: 100, height: 100))))
         #expect(!library.contains(URL(fileURLWithPath: "/System/Library/Desktop Pictures/Something.heic")))

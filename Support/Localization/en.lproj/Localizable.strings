@@ -51,8 +51,6 @@
 "winter.snowballs" = "Throw Snowballs on Click";
 "winter.autoPlough" = "Snowplough Clears the Dock";
 "winter.sendPlough" = "Send Snowplough Now";
-"winter.sleigh" = "Sleigh Fly-Bys";
-"winter.sendSleigh" = "Send Sleigh Now";
 "winter.buildSnowman" = "Build a Snowman";
 "winter.rollSnowball" = "Roll a Snowball";
 "winter.rollSnowball.tip" = "Drag the snowball along the snow and it grows. Stack three, biggest at the bottom, and they become a snowman.";
@@ -72,7 +70,7 @@
 "settings.shortcuts.use" = "Use keyboard shortcuts";
 "settings.shortcuts.use.note" = "They work whichever app is in front. Snowballs and snowmen go where the pointer is.";
 "settings.shortcuts.keys" = "Keys to hold";
-"settings.shortcuts.note" = "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first two work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off.";
+"settings.shortcuts.note" = "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first four work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off.";
 "settings.shortcuts.refused" = "macOS would not give Snowdrift %@. Another app may be using it.";
 
 /* Settings window */
@@ -96,7 +94,7 @@
 "settings.hideFromCapture" = "Hide from screenshots and screen sharing";
 "settings.hideFromCapture.note" = "Where macOS allows it.";
 "settings.language" = "Language";
-"settings.privacy" = "Snowdrift works entirely on this Mac. It never connects to the internet.";
+"settings.privacy" = "Snowdrift works entirely on this Mac. It goes on the internet for one thing only, and only if you choose it: Match Real Weather, under Automatic Weather.";
 "settings.version" = "Version %@";
 
 /* Open at Login */
@@ -133,7 +131,7 @@
 "rhythm.seasons" = "Follow the Seasons";
 "rhythm.everyQuarterHour" = "New Scene Every 15 Minutes";
 "rhythm.everyHour" = "New Scene Every Hour";
-"settings.rhythm.note" = "Automatic weather changes the scene by itself. Following the seasons goes by the clock and calendar of this Mac and the region chosen in System Settings. It is not a forecast, and nothing is looked up on the internet.";
+"settings.rhythm.note" = "Automatic weather changes the scene by itself. Following the seasons goes by the clock and calendar of this Mac and the region chosen in System Settings: it is not a forecast, and nothing is looked up on the internet. Only Match Real Weather goes on the internet, and only while it is chosen.";
 
 /* Version 2: gusty wind, and clearing the snow */
 "menu.gusts" = "Gusty Wind";
@@ -152,3 +150,136 @@
 "winter.ice" = "Icicles and Frost";
 "winter.ice.tip" = "While snow lies on a window, icicles grow along its bottom edge. Shake the window and they snap off; move it gently and they stay. In a heavy snowfall, frost creeps in from the corners of the screen.";
 "settings.handover.note" = "When the weather changes, what the old weather left behind stays and meets the new. Rain washes the snow away and melts snowmen down to their hats, a cold spell turns puddles to ice, and the first snow settles on fallen leaves. Snowmen grow back and penguins return when it is cold again.";
+
+/* Version 3, round two: the penguin colony */
+"play.addChick" = "Add a Penguin Chick";
+"play.addChick.tip" = "A chick drops in beside a grown penguin and keeps close to it from then on. There has to be a grown penguin out for it to follow.";
+"settings.colony.note" = "With a few of them out they are a colony: they jump across to the next window, slide on their bellies for the fun of it, leave footprints in the snow, huddle together in a blizzard, and sleep from nine at night until six in the morning. A chick keeps close to a grown penguin.";
+
+/* Version 3, round two: an animal for each kind of weather */
+"menu.sights" = "Sights and Sounds";
+"switch.animals" = "Animals";
+"switch.animals.tip" = "An animal comes out in some kinds of weather: a frog in the rain, a hedgehog among the leaves, butterflies in the blossom, and an owl on starry nights. While Weather Plays with the Pointer is on they notice it: the frog hops away, the hedgehog rolls up, the owl flies off, and a butterfly settles on the pointer when it has been still for a while.";
+
+/* Version 3, round two: dressing the snowman */
+"snowman.dress" = "Dress Snowman";
+"garment.remove.hat" = "Remove Hat";
+"garment.remove.scarf" = "Remove Scarf";
+"garment.remove.nose" = "Remove Carrot";
+"garment.remove.arm" = "Remove Stick";
+"play.dressSnowmen" = "Dress the Snowmen";
+"play.dressSnowmen.tip" = "A snowman's hat, scarf, carrot and stick arms each come off: take hold of one with the mouse and pull. Let it go over another snowman to put it on that one, or toss it. A snowball on the head knocks a hat off, and now and then a gust takes one. This gives every snowman back whatever it is missing.";
+
+/* Version 3, round three: fog, northern lights, a clear sky, and day and night */
+"effect.fog" = "Fog";
+"effect.aurora" = "Northern Lights";
+"effect.clear" = "Clear Sky";
+"status.fog" = "Fog drifting";
+"status.fog.light" = "A little fog drifting";
+"status.aurora" = "Northern lights out";
+"status.aurora.light" = "Faint northern lights";
+"status.clear" = "Clear skies";
+"scene.mistyMorning" = "Misty Morning";
+"scene.clearSky" = "Clear Sky";
+"scene.northernLights" = "Northern Lights";
+"settings.wallpaper.clock" = "Wallpaper Follows the Clock";
+"settings.wallpaper.clock.note" = "The painting changes with the time of day: dawn, day, dusk and night. At night the moon is in the phase it is really in, worked out from the date.";
+
+/* Version 3, round three: sounds */
+"switch.sounds" = "Sounds";
+"switch.sounds.tip" = "The weather can be heard: rain and hail falling, the wind when it blows, thunder a moment after lightning, and crickets on summer nights. Snow falls silently. Snowdrift makes every sound itself; nothing is recorded and nothing is listened to.";
+"settings.volume" = "Volume";
+"settings.quiet" = "Quiet";
+"settings.loud" = "Loud";
+
+/* Version 3, round three: occasions */
+"settings.section.occasions" = "Occasions";
+"occasion.newYear" = "New Year Fireworks";
+"occasion.newYear.note" = "Fireworks go up after dark on the last evening of the year, most of them at midnight, and again on the evening of New Year's Day.";
+"occasion.ramadan" = "Ramadan Lanterns";
+"occasion.ramadan.note" = "All through Ramadan a string of lanterns hangs along the top of the screen, lit after dark. It fades when the pointer comes up to it. The month is taken from the Mac's Umm al-Qura calendar, which can be a day out from where the month begins with the sighting of the moon.";
+"occasion.ownDay" = "A Day of Your Own";
+"occasion.ownDay.note" = "A birthday, or any day you like: every year on that date balloons drift up the screen while it is light, and fireworks go up after dark.";
+"occasion.ownDay.date" = "Date";
+"occasion.ownDay.month" = "Month";
+"occasion.ownDay.day" = "Day";
+"play.fireworks" = "Set Off Fireworks";
+"play.fireworks.tip" = "A few fireworks go up over the desktop, whatever the day and whatever the weather.";
+
+/* Version 3, round three: playing in the snow */
+"switch.snowDrawing" = "Draw in the Snow";
+"switch.snowDrawing.tip" = "Move the pointer gently through settled snow and it leaves a furrow, as a finger does, with the snow heaped up beside it. Fresh snow fills it in again. A brisk sweep still rolls a snowball.";
+
+/* Version 3, round three: playing in the snow */
+"play.buildIgloo" = "Build an Igloo";
+"play.buildIgloo.tip" = "An igloo goes up at the bottom of the screen, block by block, out of the snow lying there. At night and in a blizzard the penguins that can walk to it go indoors, and a lamp is lit. Click the igloo to knock: they come out to see who it is. There has to be a penguin out to build it for.";
+"igloo.remove" = "Take Down the Igloo";
+
+/* Version 3, round three: playing in the snow */
+"switch.tinCans" = "Tin Cans to Knock Down";
+"switch.tinCans.tip" = "While it snows, six tin cans stand in a pyramid on top of a window. Knock them down with snowballs: throw one with a click or its shortcut, or pick one up and throw it. Take one from the bottom and what stood on it comes down too. The board beside them counts your snowballs and, beside the star, shows the fewest you have ever needed. Shake the window hard and they fall off; move it gently and they stay.";
+"switch.skittles" = "Ice Skittles to Bowl At";
+"switch.skittles.tip" = "While it snows, five skittles of ice stand in a row at the bottom of the screen. Sweep the pointer through the snow to roll a snowball and send it at them, or throw one. A ball that is rolling fast enough goes through the lot; a slow one stops at the first. The board keeps the score as it does for the cans.";
+
+/* Version 3, round three: things that fly past */
+"switch.flyBys" = "Fly-Bys";
+"switch.flyBys.tip" = "Every few minutes something crosses the sky: a sleigh in the snow, wild geese among the autumn leaves and in the rain, a runaway kite in the blossom, a hot-air balloon among the fireflies and on clear days, and a comet on starry nights. Nothing flies in hail or fog.";
+"sights.sendFlyBy" = "Send a Fly-By Now";
+
+/* Version 3, round three: wind toys */
+"switch.kite" = "Fly a Kite";
+"switch.kite.tip" = "A kite flies on a string from the pointer, in any weather. The Wind setting decides which way it streams and how high it stands; when that is calm a light breeze still holds it up. Pull it into the wind and it climbs; run with the wind and it sinks. Take the pointer to another screen and it gets away.";
+"switch.paperBoats" = "Paper Boats on Puddles";
+"switch.paperBoats.tip" = "When the rain has filled a puddle at the bottom of the screen, a paper boat is set on it. The wind blows it across; in still air it drifts about. While Weather Plays with the Pointer is on, bring the pointer down beside it and it is pushed away. When its puddle dries up it is left aground.";
+
+/* Version 3, round three: postcards */
+"shortcut.postcard" = "Save a Postcard";
+"play.showPostcards" = "Show Postcards in Finder";
+"play.showPostcards.tip" = "Postcards are kept in a folder of Snowdrift's own. This opens it in the Finder.";
+"postcard.note" = "A postcard is a picture of the weather as Snowdrift itself has drawn it: its own painting for a backdrop, a blank pane where each of your windows is, and over them the weather and everything that is out in it. Nothing is taken from your screen, so nothing your windows show is in it, and there is no permission for macOS to ask you for.";
+
+/* Version 3, point 9: real weather */
+"rhythm.real" = "Match Real Weather";
+"real.condition.clear" = "clear";
+"real.condition.mainlyClear" = "mainly clear";
+"real.condition.partlyCloudy" = "partly cloudy";
+"real.condition.overcast" = "overcast";
+"real.condition.fog" = "fog";
+"real.condition.drizzle" = "drizzle";
+"real.condition.freezingDrizzle" = "freezing drizzle";
+"real.condition.lightRain" = "light rain";
+"real.condition.rain" = "rain";
+"real.condition.heavyRain" = "heavy rain";
+"real.condition.freezingRain" = "freezing rain";
+"real.condition.lightSnow" = "light snow";
+"real.condition.snow" = "snow";
+"real.condition.heavySnow" = "heavy snow";
+"real.condition.snowGrains" = "snow grains";
+"real.condition.rainShowers" = "rain showers";
+"real.condition.heavyRainShowers" = "heavy rain showers";
+"real.condition.snowShowers" = "snow showers";
+"real.condition.heavySnowShowers" = "heavy snow showers";
+"real.condition.thunderstorm" = "thunderstorm";
+"real.condition.thunderstormWithHail" = "thunderstorm with hail";
+"real.status.noPlace" = "No town chosen yet. Nothing is asked of the internet until one is.";
+"real.status.asking" = "Asking the weather service…";
+"real.status.unreachable" = "The weather service could not be reached. The weather stays as it is, and Snowdrift will ask again in a few minutes.";
+"real.status.unreadable" = "The weather service gave an answer Snowdrift could not read. The weather stays as it is, and Snowdrift will ask again later.";
+"real.menu.noPlace" = "Choose a Town in Settings…";
+"real.menu.unreachable" = "Weather service not reached";
+"real.menu.unreadable" = "Weather service answer not understood";
+"real.lookedAt" = "Last asked at %@";
+
+/* Version 3, point 9: real weather, the settings rows */
+"real.town" = "Town";
+"real.town.prompt" = "Name of a town or city";
+"real.find" = "Find";
+"real.cancel" = "Cancel";
+"real.change" = "Change…";
+"real.search.looking" = "Looking it up…";
+"real.search.none" = "No town of that name was found. Try another spelling, or a bigger town nearby.";
+"real.search.failed" = "The search could not be carried out. Check the internet connection and try again.";
+"real.search.choose" = "Choose the one you mean:";
+"real.lookNow" = "Ask Now";
+"real.credit" = "Weather data by Open-Meteo.com";
+"real.note" = "While this is chosen, Snowdrift asks Open-Meteo, a free public weather service, about every twenty minutes what the weather is at that town, and shows it: snow, rain, fog, wind and the rest, with day and night by the town's real sunrise and sunset. All that is sent is the town's position, rounded to about ten kilometres; the name you search for is sent once, to find it. No account, no name and nothing else from this Mac goes with it, though like any website the service sees the internet address the question comes from. Snowdrift never asks macOS where you are, so there is no permission to give. Weather you choose by hand stays for twenty minutes, then the real weather comes back.";

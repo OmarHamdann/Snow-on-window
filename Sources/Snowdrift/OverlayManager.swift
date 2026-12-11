@@ -42,7 +42,7 @@ final class OverlayManager {
     private let penguins: PenguinStage
     /// Watches for mouse clicks, only while "Throw Snowballs on Click" is on and it is snowing.
     private var clickMonitor: Any?
-    private var sleighTimer: Timer?
+    private var flyByTimer: Timer?
     private var dockTimer: Timer?
     /// Looks once a minute at whether it is time for the weather to change by itself.
     private var forecastTimer: Timer?
@@ -51,8 +51,47 @@ final class OverlayManager {
     private var lastScene: WeatherScene?
     /// True while the weather is being changed by the app itself, not by hand.
     private var isForecasting = false
+    /// Asks what the weather really is at the town the user chose, while Automatic Weather is
+    /// set to match it. Nothing else in the app goes on the internet.
+    private(set) lazy var realWeather: RealWeatherService = {
+        let service = RealWeatherService(settings: settings)
+        service.onReport = { [weak self] report in self?.realWeatherDidReport(report) }
+        service.onForget = { [weak self] in
+            // Another town, or none: the weather on screen stays until the new one's is known,
+            // but nothing more is owed to the old one.
+            self?.realRecipe = nil
+            self?.heldByHandUntil = nil
+            self?.sunTimes = nil
+        }
+        return service
+    }()
+    /// What the latest report of real weather asks to be shown.
+    private var realRecipe: WeatherScene.Recipe?
+    /// The weather as the settings last had it, to tell when it is changed by hand.
+    private var lastWeatherSet: WeatherScene.Recipe?
+    /// While real weather is matched, weather chosen by hand stays until then.
+    private var heldByHandUntil: Date?
+    /// When the sun rises and sets at that town, by this Mac's clock. Nil while real weather
+    /// is not being matched, and then the usual times for the season are gone by.
+    private(set) var sunTimes: SunTimes? {
+        didSet {
+            guard sunTimes != oldValue else { return }
+            onSunTimesChange?(sunTimes)
+            minuteDidPass()
+        }
+    }
+    /// Called when the real sunrise and sunset become known, change, or are let go of.
+    var onSunTimesChange: ((SunTimes?) -> Void)?
     /// Developer aid: a month and an hour to go by in place of today's.
     private var debugCalendar: (month: Int, hour: Int)?
+    /// Developer aid: night or day whatever the clock says.
+    private var debugNight: Bool?
+    /// Developer aid: the occasions to take it to be, whatever the date; or fireworks at a set pace.
+    private var debugOccasion: (occasions: [Occasion], pace: OccasionProgramme.Pace?)?
+    /// What can be heard of the weather, when the user has asked to hear it.
+    private let sound = SoundPlayer()
+    /// Looks at the clock once a minute, for the things that go by the time of day.
+    private var clockTimer: Timer?
     private var debugTools: DebugTools?
     /// Testing aid (SNOWDRIFT_ASSUME_AWAKE=1): carry on even though the display is asleep, locked or covered.
     private let assumesAwake = ProcessInfo.processInfo.environment["SNOWDRIFT_ASSUME_AWAKE"] == "1"
@@ -106,6 +145,12 @@ final class OverlayManager {
         snowmen.onSnowDepth = { [weak self] owner, point in
             self?.controller(at: point)?.snowDepth(on: owner, atScreenX: point.x) ?? 0
         }
+        // The pointer drawn gently through settled snow leaves a furrow in it.
+        snowmen.onPress = { [weak self] from, to in
+            guard let controller = self?.controller(at: to) else { return }
+            // Coming from another screen, the mark begins where it came on to this one.
+            controller.pressSnow(fromScreenPoint: controller.geometry.frame.contains(from) ? from : to, to: to)
+        }
         // A snowball that breaks goes back to being snow, on whichever screen it broke on.
         snowmen.onBurst = { [weak self] burst in
             self?.controller(at: burst.point)?.scatterSnow(
@@ -130,11 +175,31 @@ final class OverlayManager {
             )
         }
         penguins.obstacles = { [weak self] in self?.snowmen.footprints() ?? [] }
+        // An igloo is built of the snow lying where it goes up.
+        penguins.onGather = { [weak self] owner, stretch, point in
+            _ = self?.controller(at: point)?.gatherSnow(from: owner, stretch: stretch)
+        }
+        // Where a penguin walks through snow, its feet leave marks in it for a while.
+        penguins.onTracks = { [weak self] tracks in
+            guard let first = tracks.spots.first else { return }
+            self?.controller(at: CGPoint(x: first, y: tracks.y))?.addFootprints(
+                on: tracks.owner, atScreenX: tracks.spots, small: tracks.small
+            )
+        }
         snowmen.onBallsMoved = { [weak self] balls in
             guard let self else { return }
             // Bowling a penguin over takes most of the speed off a snowball: the penguin goes
             // sliding on, and the ball rolls to a stop where it hit.
             for id in self.penguins.meet(balls) { self.snowmen.slowBall(id, keeping: 0.3) }
+            // One that reaches the tin cans or the skittles knocks them over, and loses a
+            // little of its speed to each.
+            for ball in balls {
+                guard let controller = self.controller(at: ball.center) else { continue }
+                let kept = controller.meetGames(
+                    ball: ball.id, atScreenPoint: ball.center, radius: ball.radius, velocity: ball.velocity
+                )
+                if kept < 1 { self.snowmen.slowBall(ball.id, keeping: kept) }
+            }
         }
     }
 
@@ -198,6 +263,13 @@ final class OverlayManager {
         RunLoop.main.add(dockTimer, forMode: .common)
         self.dockTimer = dockTimer
 
+        let clockTimer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.minuteDidPass() }
+        }
+        clockTimer.tolerance = 10
+        RunLoop.main.add(clockTimer, forMode: .common)
+        self.clockTimer = clockTimer
+
         refreshPlan(force: true)
         syncOverlays()
         updateExtras()
@@ -242,6 +314,7 @@ final class OverlayManager {
                 // "penguins=hit" (which window a click on each one, and beside it, would land on)
                 // and "penguins=shot" (a picture of each in the snapshot folder).
                 if self?.onDebugCommand?(change) == true { return }
+                if self?.debugVersionThree(change) == true { return }
                 let parts = change.split(separator: "=").map(String.init)
                 func say(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
                 func point(_ text: String) -> CGPoint? {
@@ -250,8 +323,10 @@ final class OverlayManager {
                 }
                 if change == "plough" {
                     self?.sendSnowplough()
-                } else if change == "sleigh" {
-                    self?.sendSleigh()
+                } else if change == "sleigh" || change == "flyby" {
+                    // Whatever flies past in the weather of the moment.
+                    let sent = self?.sendFlyBy() ?? false
+                    say("fly-by: \(sent ? "sent" : "nothing to send, or one is on its way")")
                 } else if change == "snowman" {
                     self?.buildSnowman()
                 } else if change == "snowman=add" {
@@ -284,6 +359,12 @@ final class OverlayManager {
                         self?.snowmen.debugSweep(
                             from: CGPoint(x: span.x, y: CGFloat(height)), to: CGPoint(x: span.y, y: CGFloat(height))
                         )
+                    }
+                } else if parts.count == 2, parts[0] == "draw" {
+                    // "draw=300x70@900x70": the pointer is drawn gently from the one spot to the other.
+                    let pieces = parts[1].split(separator: "@")
+                    if pieces.count == 2, let from = point(String(pieces[0])), let to = point(String(pieces[1])) {
+                        self?.snowmen.debugDraw(from: from, to: to)
                     }
                 } else if parts.count == 2, parts[0] == "throw", let speed = point(parts[1]) {
                     self?.snowmen.debugThrowNewest(velocity: CGVector(dx: speed.x, dy: speed.y))
@@ -380,6 +461,49 @@ final class OverlayManager {
                 } else if parts.count == 2, parts[0] == "snowball" {
                     let numbers = parts[1].split(separator: "x").compactMap { Double($0) }
                     if numbers.count == 2 { self?.throwSnowball(atScreenPoint: CGPoint(x: numbers[0], y: numbers[1])) }
+                } else if parts.count == 2, parts[0] == "game" {
+                    // "game=list" (where each game stands), "game=tinCans" and "game=skittles" (a
+                    // snowball thrown at the highest piece standing), "game=tinCans@1" (at that
+                    // piece), "game=tinCans@1+9x0" (that far from its middle), and
+                    // "game=skittles@roll" (a snowball set down beside the row, to be bowled
+                    // with "bowl=").
+                    if parts[1] == "list" {
+                        let lines = self?.orderedControllers.flatMap(\.debugGames) ?? []
+                        say(lines.isEmpty ? "games: none" : lines.joined(separator: "\n"))
+                        return
+                    }
+                    let pieces = parts[1].split(separator: "@").map(String.init)
+                    guard let name = pieces.first, let kind = KnockGame.Kind(rawValue: name) else {
+                        say("game \(parts[1]): no such game")
+                        return
+                    }
+                    let aim = pieces.count == 2 ? pieces[1].split(separator: "+").map(String.init) : []
+                    let isRoll = aim.first == "roll"
+                    if aim.first == "snowman" {
+                        // "game=tinCans@snowman": a snowman is built right where the game stands.
+                        guard let spot = self?.orderedControllers.lazy.compactMap({ $0.debugGameSpot(kind, piece: 1) }).first else {
+                            say("game \(name): not set up")
+                            return
+                        }
+                        self?.buildSnowman(near: spot)
+                        say("game \(name): a snowman wanted at \(Int(spot.x))")
+                        return
+                    }
+                    let piece = isRoll ? 0 : aim.first.flatMap { Int($0) }
+                    guard let spot = self?.orderedControllers.lazy.compactMap({ $0.debugGameSpot(kind, piece: piece) }).first else {
+                        say("game \(name): not set up, or that piece is down")
+                        return
+                    }
+                    if isRoll {
+                        // Set down to the left of the row, on whatever the row stands on.
+                        self?.rollSnowball(near: CGPoint(x: spot.x - 95, y: spot.y + 30))
+                        say("game \(name): a snowball beside it, at \(Int(spot.x - 95))")
+                        return
+                    }
+                    let nudge = aim.count == 2 ? point(aim[1]) : nil
+                    let target = CGPoint(x: spot.x + (nudge?.x ?? 0), y: spot.y + (nudge?.y ?? 0))
+                    let thrown = self?.throwSnowball(atScreenPoint: target) ?? false
+                    say("game \(name): snowball \(thrown ? "thrown" : "not thrown") at \(Int(target.x)),\(Int(target.y))")
                 } else if parts.count == 2, parts[0] == "scene" {
                     if let scene = WeatherScene(rawValue: parts[1]) {
                         scene.apply(to: settings)
@@ -434,16 +558,31 @@ final class OverlayManager {
                 }
             }
         )
+        debugTools?.drawCharacters = { [weak self] context, frame in
+            self?.drawCharacters(in: context, screenFrame: frame)
+        }
+    }
+
+    /// Draws the snowmen, the penguins and their igloo on one screen as they look at this
+    /// moment: what stands on the desktop apart from the weather itself.
+    /// - Parameter context: In points, with its origin at the bottom-left corner of that screen.
+    func drawCharacters(in context: CGContext, screenFrame: CGRect) {
+        snowmen.draw(in: context, screenFrame: screenFrame)
+        penguins.draw(in: context, screenFrame: screenFrame)
     }
 
     func stop() {
+        realWeather.stop()
+        sound.stop()
         observers.forEach { $0.center.removeObserver($0.token) }
         observers.removeAll()
         weatherTimer?.invalidate()
         dockTimer?.invalidate()
-        sleighTimer?.invalidate()
+        flyByTimer?.invalidate()
         forecastTimer?.invalidate()
         forecastTimer = nil
+        clockTimer?.invalidate()
+        clockTimer = nil
         holdTimer?.invalidate()
         holdTimer = nil
         debugWatchTimer?.invalidate()
@@ -504,6 +643,14 @@ final class OverlayManager {
                 ignoresVisibility: assumesAwake
             )
             controller.onRenderingChange = { [weak self] in self?.renderingDidChange() }
+            controller.scores = ScoreBook(
+                best: { [settings] in settings.bestThrows(for: $0) },
+                record: { [settings] in settings.recordThrows($1, for: $0) }
+            )
+            controller.obstacles = { [weak self] in
+                guard let self else { return [] }
+                return self.snowmen.footprints(ballsToo: false) + (self.penguins.iglooFootprint.map { [$0] } ?? [])
+            }
             controller.onSnowmanBuilt = { [weak self] feet, variant in
                 self?.snowmen.addSnowman(atFeet: feet, variant: variant)
             }
@@ -518,6 +665,12 @@ final class OverlayManager {
                     at: point, radius: Self.thrownSnowballSize, velocity: CGVector(dx: across * 2, dy: velocity.dy)
                 )
             }
+            // A squall in the snow now and then takes a snowman's hat.
+            controller.onLightning = { [weak self] in self?.sound.thunder() }
+            controller.onCue = { [weak self] cue in self?.sound.play(cue) }
+            controller.onSquall = { [weak self] wind, frame in
+                self?.snowmen.squall(blowing: wind, on: frame)
+            }
             // Snowmen and snowballs on a window that is being dragged are drawn on it frame by frame, as its snow is.
             let screenName = geometry.identifier
             controller.onFollow = { [weak self] owner, origin in
@@ -525,6 +678,7 @@ final class OverlayManager {
                 self?.penguins.follow(owner, to: origin, screen: screenName)
             }
             controller.setOptions(effectOptions)
+            controller.setSideOptions(sideOptions)
             controller.setWeather(kind: settings.effect, intensity: settings.intensity, wind: settings.wind)
             controller.windowsDidChange(steadyWindows, velocities: [:])
             controllers[geometry.identifier] = controller
@@ -554,8 +708,27 @@ final class OverlayManager {
     private var effectOptions: EffectOptions {
         EffectOptions(
             lightning: settings.lightning, reactsToPointer: settings.pointerPlay, gusts: settings.gustyWind,
-            ice: settings.iceAndFrost, strength: settings.intensity
+            ice: settings.iceAndFrost, strength: settings.intensity, isNight: isDark,
+            paperBoats: settings.paperBoats
         )
+    }
+
+    private var sideOptions: SideOptions {
+        SideOptions(
+            animals: settings.animals, programme: programme, games: settings.games, isDark: isDark,
+            kite: settings.flyKite
+        )
+    }
+
+    /// What today's occasion, if it is one, puts on the screen at this hour.
+    private var programme: OccasionProgramme {
+        let now = Date()
+        let zone = TimeZone.current
+        if let debugOccasion {
+            return debugOccasion.pace.map { OccasionProgramme(fireworks: $0) }
+                ?? OccasionCalendar.programme(for: debugOccasion.occasions, on: now, timeZone: zone, isDark: isDark)
+        }
+        return OccasionCalendar.programme(on: now, timeZone: zone, choices: settings.occasionChoices, isDark: isDark)
     }
 
     /// Snowmen stand on the same edges the snow lands on. This hands them the latest ones from every screen.
@@ -589,7 +762,11 @@ final class OverlayManager {
         for controller in ordered {
             let frame = controller.geometry.frame
             let wanted = spot.flatMap { frame.contains($0) ? $0.x : nil }
-            let taken = snowmen.standingAlongBottom(of: frame)
+            var taken = snowmen.standingAlongBottom(of: frame)
+            // Not on top of the penguins' igloo either.
+            if let igloo = penguins.iglooFootprint?.stretch, frame.minX <= igloo.upperBound, frame.maxX >= igloo.lowerBound {
+                taken += [igloo.lowerBound + 10, (igloo.lowerBound + igloo.upperBound) / 2, igloo.upperBound - 10]
+            }
             if controller.buildSnowman(variant: variant, nearScreenX: wanted, avoiding: taken) { return }
         }
         // Nowhere to show it being built just now, so it simply appears.
@@ -627,6 +804,225 @@ final class OverlayManager {
         penguins.removeAll()
     }
 
+    /// Whether another grown penguin could drop in just now.
+    var canAddPenguin: Bool { isSnowing && penguins.adultCount < PenguinStage.limit }
+
+    /// Whether one of the things without a shortcut of its own could be done just now.
+    func canPerform(_ command: PlayCommand) -> Bool {
+        switch command {
+        case .addChick:
+            return isSnowing && penguins.areOut && penguins.adultCount > 0
+                && penguins.chickCount < PenguinColony.chickLimit
+        case .dressSnowmen:
+            return snowmen.canDress
+        case .fireworks:
+            return controllers.values.contains(where: \.isRendering)
+        case .buildIgloo:
+            return penguins.canBuildIgloo
+        case .removeIgloo:
+            return penguins.hasIgloo
+        case .showPostcards:
+            return true
+        }
+    }
+
+    /// Does one of the things that have no keyboard shortcut of their own.
+    /// - Returns: Whether it could be done just now.
+    @discardableResult
+    func perform(_ command: PlayCommand) -> Bool {
+        guard canPerform(command) else { return false }
+        switch command {
+        case .addChick: return penguins.addChick()
+        case .dressSnowmen:
+            snowmen.dressAll()
+            return true
+        case .fireworks:
+            return controllers.values.reduce(false) { $1.setOffFireworks(5) || $0 }
+        case .buildIgloo:
+            return penguins.buildIgloo()
+        case .removeIgloo:
+            penguins.removeIgloo()
+            return true
+        case .showPostcards:
+            showPostcards()
+            return true
+        }
+    }
+
+    // MARK: - The time of day
+
+    /// The hour to go by: the Mac's own clock, in the time zone it is set to.
+    private var hourNow: Int {
+        debugCalendar?.hour ?? Calendar.current.component(.hour, from: Date())
+    }
+
+    /// Whether it is night for the penguins, which sleep through it.
+    private var isBedtime: Bool {
+        debugNight ?? PenguinColony.isBedtime(hour: hourNow)
+    }
+
+    /// Whether it is dark out by the clock, which is when a clear sky shows its stars. It goes
+    /// by when the sun usually sets at this time of year.
+    private var isDark: Bool {
+        if let debugNight { return debugNight }
+        let southern = Hemisphere.isSouthern(regionCode: Locale.current.region?.identifier)
+        if let debugCalendar {
+            let season = Season.of(month: debugCalendar.month, southern: southern)
+            return DayPart.at(minute: debugCalendar.hour * 60, sun: .typical(of: season)) == .night
+        }
+        return SkyLook.at(Date(), calendar: .current, southern: southern, sun: sunTimes).part == .night
+    }
+
+    /// Once a minute: whatever goes by the time of day looks at the clock.
+    private func minuteDidPass() {
+        penguins.setNight(isBedtime)
+        let options = effectOptions
+        controllers.values.forEach { $0.setOptions(options) }
+        let side = sideOptions
+        controllers.values.forEach { $0.setSideOptions(side) }
+        updateSound()
+    }
+
+    /// Developer aids for what was added in version 3. Returns whether the switch was one of them.
+    ///
+    /// "night=on", "night=off" and "night=clock" (penguins sleep at night), "penguin=chick" (a
+    /// chick drops in), "penguin=hop" and "penguin=slide" (the first grown penguin jumps across
+    /// to another window, or slides for the fun of it, if it can from where it is),
+    /// "snowman=pluck-hat" (takes the hat off the first snowman as the mouse would and lets it
+    /// drop; the others are scarf, nose, leftArm and rightArm, and "snowman=pluck-hat@2" takes it
+    /// off the second snowman), "snowman=toss-hat" (takes it off and tosses it; "@2" as before),
+    /// "snowman=wear" and "snowman=wear@2" (carries the newest thing lying about over the first
+    /// snowman, or the second, and lets go), "snowman=headshot" and "snowman=headshot@2" (a
+    /// snowball lands on its head), "snowman=squall" (a squall takes every hat),
+    /// "snowman=discard" (throws away the newest thing lying about, as its own menu would),
+    /// "snowman=saved" (prints what is written down about each snowman's clothes),
+    /// "snowman=patience@3" (what lies about goes home or fades after three seconds, not minutes),
+    /// "play=addChick" (what that command does; see `PlayCommand` for the names), and
+    /// "animals=off" or "animals=on" (any of the on/off choices; see `PlaySwitch` for the names).
+    /// For the animals there are also "trigger=on-windows" (they keep to window tops from then
+    /// on), "trigger=frog", "trigger=hedgehog", "trigger=butterfly" and "trigger=owl" (the
+    /// animal comes, hops or settles now), and "trigger=near" and "trigger=far" (the stand-in
+    /// pointer goes beside the animal that is out, or well away from it).
+    private func debugVersionThree(_ change: String) -> Bool {
+        func say(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+        let parts = change.split(separator: "=", maxSplits: 1).map(String.init)
+        // Real weather: "real" (says how things stand), "real=look" (asks now), "real=/a/file.json"
+        // (from now on the answer is read from that file, and nobody is asked), "real=held"
+        // (as if the weather had just been set by hand), "real=free" (as if that were over),
+        // "town=Berlin@52.5x13.4" (chooses a town without a search) and "town=none".
+        if parts[0] == "real" {
+            if parts.count == 2, parts[1].hasPrefix("/") {
+                realWeather.debugFile = URL(fileURLWithPath: parts[1])
+                realWeather.lookNow(force: true)
+            } else if parts.count == 2, parts[1] == "look" {
+                forecastIfDue(force: true)
+            } else if parts.count == 2, parts[1] == "held" {
+                heldByHandUntil = Date().addingTimeInterval(RealWeather.interval)
+            } else if parts.count == 2, parts[1] == "free" {
+                heldByHandUntil = nil
+                showRealWeatherIfFree()
+            }
+            let sun = sunTimes.map { "sun \($0.rise / 60):\(String(format: "%02d", $0.rise % 60))-\($0.set / 60):\(String(format: "%02d", $0.set % 60))" } ?? "sun unknown"
+            let held = heldByHandUntil.map { "held \(Int($0.timeIntervalSinceNow.rounded())) s" } ?? "free"
+            say("real: \(realWeather.debugLine); \(sun); \(held); night=\(isDark); \(debugWeatherLine())")
+            return true
+        }
+        if parts.count == 2, parts[0] == "town" {
+            if parts[1] == "none" {
+                settings.realWeatherPlace = nil
+            } else {
+                let pieces = parts[1].split(separator: "@").map(String.init)
+                let numbers = pieces.count == 2 ? pieces[1].split(separator: "x").compactMap { Double($0) } : []
+                guard numbers.count == 2 else {
+                    say("town \(parts[1]): write it as Name@latitudexlongitude")
+                    return true
+                }
+                settings.realWeatherPlace = WeatherPlace(name: pieces[0], latitude: numbers[0], longitude: numbers[1])
+            }
+            say("town: \(realWeather.debugLine)")
+            return true
+        }
+        if parts.count == 2, let choice = PlaySwitch(rawValue: parts[0]), let state = ["on": true, "off": false][parts[1]] {
+            settings[keyPath: choice.setting] = state
+            say("\(parts[0]): \(state ? "on" : "off")")
+            return true
+        }
+        switch parts.first {
+        case "occasion" where parts.count == 2:
+            // "occasion=ramadan", "occasion=newYear+ownDay", "occasion=finale" (fireworks at that
+            // pace: occasional, steady or finale), "occasion=none", "occasion=calendar".
+            let names = parts[1].split(separator: "+").map(String.init)
+            let paces: [String: OccasionProgramme.Pace] = ["occasional": .occasional, "steady": .steady, "finale": .finale]
+            if parts[1] == "calendar" {
+                debugOccasion = nil
+            } else if let pace = paces[parts[1]] {
+                debugOccasion = ([], pace)
+            } else {
+                debugOccasion = (names.compactMap(Occasion.init(rawValue:)), nil)
+            }
+            minuteDidPass()
+            say("occasion: \(programme)")
+        case "sound" where parts.count == 1:
+            say(sound.debugLine)
+        case "trigger" where parts.count == 2 && parts[1] == "thunder":
+            sound.thunder()
+            say("trigger thunder: asked for")
+        case "volume" where parts.count == 2:
+            settings.soundVolume = Double(parts[1]) ?? 0.5
+            say("volume: \(settings.soundVolume)")
+        case "night" where parts.count == 2:
+            debugNight = ["on": true, "off": false][parts[1]]
+            minuteDidPass()
+            say("night: \(isBedtime ? "it is night" : "it is day")")
+        case "penguin" where parts.count == 2 && parts[1] == "chick":
+            say("penguin=chick: \(penguins.addChick() ? "done" : "no grown penguin out, or chicks enough")")
+        case "penguin" where parts.count == 2 && parts[1] == "igloo":
+            say("penguin=igloo: \(penguins.debugIgloo("build"))")
+        case "igloo" where parts.count == 2:
+            // "igloo=knock", "igloo=remove", "igloo=build".
+            say("igloo=\(parts[1]): \(penguins.debugIgloo(parts[1]))")
+        case "penguin" where parts.count == 2 && parts[1] == "hop":
+            say("penguin=hop: \(penguins.debugHopFirst())")
+        case "penguin" where parts.count == 2 && parts[1] == "slide":
+            say("penguin=slide: \(penguins.debugSlideFirst())")
+        case "snowman" where parts.count == 2 && ["pluck-", "toss-", "wear", "headshot", "squall", "discard", "saved", "patience"].contains { parts[1].hasPrefix($0) }:
+            // "@2" at the end picks the second snowman; without it, the first.
+            let pieces = parts[1].split(separator: "@", maxSplits: 1).map(String.init)
+            let index = (pieces.count == 2 ? Int(pieces[1]) ?? 1 : 1) - 1
+            let what = pieces[0]
+            if what == "wear" {
+                say("snowman=wear: \(snowmen.debugWearNewest(on: index))")
+            } else if what == "headshot" {
+                say("snowman=headshot: \(snowmen.debugHeadShot(at: index, speed: 900))")
+            } else if what == "squall" {
+                snowmen.squall(blowing: 90, on: nil, certain: true)
+                say("snowman=squall: every hat goes")
+            } else if what == "patience" {
+                // "snowman=patience@3": what lies about goes home, or fades, after three seconds.
+                snowmen.debugPatience = pieces.count == 2 ? Double(pieces[1]) : nil
+                say("snowman=patience: \(snowmen.debugPatience.map { "\($0)s" } ?? "as usual")")
+            } else if what == "discard" {
+                say("snowman=discard: \(snowmen.debugRemoveNewestGarment())")
+            } else if what == "saved" {
+                snowmen.debugSavedOutfits().forEach(say)
+            } else if let garment = SnowmanGarment(rawValue: String(what.drop { $0 != "-" }.dropFirst())) {
+                let toss = what.hasPrefix("toss-") ? CGVector(dx: 260, dy: 300) : nil
+                say("snowman=\(what): \(snowmen.debugPluck(garment, from: index, tossedAt: toss))")
+            } else {
+                say("snowman=\(what): no such thing to take off (hat, scarf, nose, leftArm, rightArm)")
+            }
+        case "play" where parts.count == 2:
+            guard let command = PlayCommand(rawValue: parts[1]) else {
+                say("play \(parts[1]): no such command")
+                return true
+            }
+            say("play \(parts[1]): \(perform(command) ? "done" : "not available just now")")
+        default:
+            return false
+        }
+        return true
+    }
+
     /// Sends the snowplough along the Dock now. Returns false if there is no Dock to clear.
     @discardableResult
     func sendSnowplough() -> Bool {
@@ -639,10 +1035,111 @@ final class OverlayManager {
         controllers.values.reduce(false) { $1.clearSnow() || $0 }
     }
 
-    /// Sends a sleigh across one of the screens now.
+    // MARK: - Postcards
+
+    /// Where postcards are kept: a folder of the app's own.
+    private(set) lazy var postcardDirectory: URL = {
+        // Testing aid: SNOWDRIFT_SUPPORT_DIR keeps them somewhere other than Application Support.
+        if let override = ProcessInfo.processInfo.environment["SNOWDRIFT_SUPPORT_DIR"] {
+            return URL(fileURLWithPath: override, isDirectory: true).appendingPathComponent("Postcards", isDirectory: true)
+        }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return Postcard.defaultDirectory(inApplicationSupport: support)
+    }()
+
+    /// The last one saved since the app was opened.
+    private var lastPostcard: URL?
+
+    /// Whether there is weather showing to make a postcard of.
+    var canSavePostcard: Bool {
+        controllers.values.contains(where: \.isRendering)
+    }
+
+    /// The sky the backdrop of a postcard is painted under: the one over the Mac at this hour.
+    private var skyNow: SkyLook {
+        let southern = Hemisphere.isSouthern(regionCode: Locale.current.region?.identifier)
+        var sky = SkyLook.at(Date(), calendar: .current, southern: southern, sun: sunTimes)
+        if let debugNight { sky.part = debugNight ? .night : .day }
+        return sky
+    }
+
+    /// Saves a picture of one screen's weather as the app has drawn it: the app's painting for a
+    /// backdrop, a blank pane where each window is, and the weather and whatever is out in it.
+    /// Nothing is taken from the screen.
+    /// - Parameter spot: Where the pointer was when the shortcut was pressed: that screen is
+    ///   the one pictured. Without it, the screen the pointer is on.
+    /// - Returns: Whether there was weather showing to make a picture of.
     @discardableResult
-    func sendSleigh() -> Bool {
-        controllers.values.filter(\.isRendering).shuffled().contains { $0.flySleigh() }
+    func savePostcard(near spot: CGPoint?) -> Bool {
+        let showing = controllers.values.filter(\.isRendering)
+        let pointer = spot ?? NSEvent.mouseLocation
+        guard let controller = showing.first(where: { $0.geometry.frame.contains(pointer) }) ?? showing.first else {
+            return false
+        }
+        let frame = controller.geometry.frame
+        guard let overlay = controller.renderSnapshot(adding: { [weak self] context in
+            self?.drawCharacters(in: context, screenFrame: frame)
+        }, withNotices: false) else { return false }
+
+        let date = Date()
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: Localizer.shared.language.rawValue)
+        formatter.dateStyle = .long
+        formatter.timeStyle = .none
+        let order = PostcardMaker.Order(
+            overlay: overlay, size: frame.size, scale: controller.backingScale, effect: controller.kind,
+            sky: skyNow, panes: controller.postcardPanes, dock: controller.postcardDock,
+            caption: "\(controller.kind.localizedName)  ·  \(formatter.string(from: date))"
+        )
+        let directory = postcardDirectory
+        let name = Postcard.freeName(Postcard.name(at: date, calendar: .current)) {
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent($0 + ".jpg").path)
+        }
+        let url = directory.appendingPathComponent(name + ".jpg")
+        // The painting takes a moment, so the card is put together off to one side.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak controller] in
+            let card = PostcardMaker.compose(order)
+            let saved = card.map { PostcardMaker.write($0, to: url) } ?? false
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if saved, let card {
+                        self.lastPostcard = url
+                        controller?.showPostcard(card)
+                        Narrator.say("postcard: saved \(url.lastPathComponent), \(card.width)x\(card.height)")
+                    } else {
+                        Narrator.say("postcard: could not be saved to \(url.path)")
+                        NSSound.beep()
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /// Opens the folder of postcards in the Finder, with the newest one picked out. Before
+    /// the first postcard the folder is made, and opens empty.
+    func showPostcards() {
+        if let lastPostcard, FileManager.default.fileExists(atPath: lastPostcard.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([lastPostcard])
+        } else {
+            try? FileManager.default.createDirectory(at: postcardDirectory, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(postcardDirectory)
+        }
+    }
+
+    // MARK: - Fly-bys
+
+    /// Whether anything flies past in the weather that is showing.
+    var canSendFlyBy: Bool {
+        plan.isRunning && controllers.values.contains { $0.isRendering && $0.flyBy != nil }
+    }
+
+    /// Sends whatever flies past in this weather across one of the screens now.
+    @discardableResult
+    func sendFlyBy() -> Bool {
+        controllers.values.filter(\.isRendering).shuffled().contains { $0.flyPast() }
     }
 
     /// Throws a snowball at a spot, in AppKit screen coordinates. It bursts into loose snow there,
@@ -747,8 +1244,10 @@ final class OverlayManager {
             return addPenguin(near: spot)
         case .sendSnowplough:
             return sendSnowplough()
-        case .sendSleigh:
-            return sendSleigh()
+        case .sendFlyBy:
+            return sendFlyBy()
+        case .postcard:
+            return savePostcard(near: spot)
         case .clearSnow:
             return clearSnow()
         }
@@ -771,8 +1270,14 @@ final class OverlayManager {
             lastRhythm = rhythm
             // Going by the seasons starts at once. A change every so often counts from now.
             settings.weatherChangedAt = rhythm == .seasons ? nil : Date()
+            // Real weather starts with a clean slate, and leaves nothing behind when it goes.
+            heldByHandUntil = nil
+            realRecipe = nil
+            if rhythm != .real { sunTimes = nil }
         }
         let wanted = rhythm != .off && settings.isEnabled
+        // Nothing is asked of the internet unless real weather is chosen and the weather is on.
+        if rhythm != .real || !wanted { realWeather.setWanted(false) }
         if wanted, forecastTimer == nil {
             let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.forecastIfDue() }
@@ -794,12 +1299,21 @@ final class OverlayManager {
     ///
     /// What it changes to goes by the month and the hour on this Mac's clock, and by the region
     /// chosen in System Settings, which says which way round the seasons are. Nothing is looked
-    /// up anywhere: there is no forecast behind it.
+    /// up anywhere: there is no forecast behind it. The one exception is real weather, which
+    /// the user has to choose: then the weather service is asked instead (see `RealWeatherService`).
     ///
     /// - Parameter force: Developer aid: change it now, whether or not it is time.
     private func forecastIfDue(force: Bool = false) {
         let rhythm = settings.weatherRhythm
         guard rhythm != .off, settings.isEnabled, !isForecasting else { return }
+        if rhythm == .real {
+            // Not a matter of the calendar: the weather service is asked, when it is time to,
+            // and only while there is weather on a screen to show its answer.
+            realWeather.setWanted(plan.isRunning)
+            if force { realWeather.lookNow() } else { realWeather.lookIfDue() }
+            showRealWeatherIfFree()
+            return
+        }
         let now = Date()
         guard force || WeatherForecaster.isDue(rhythm: rhythm, lastChange: settings.weatherChangedAt, now: now) else { return }
 
@@ -819,6 +1333,47 @@ final class OverlayManager {
         isForecasting = false
     }
 
+    // MARK: - Real weather
+
+    /// The weather service has answered.
+    private func realWeatherDidReport(_ report: WeatherReport) {
+        guard settings.weatherRhythm == .real else { return }
+        sunTimes = report.sunTimes(calendar: .current)
+        realRecipe = RealWeather.recipe(for: report, windBefore: settings.wind)
+        if realRecipe == nil { Narrator.say("real weather: nothing to show for code \(report.code)") }
+        showRealWeatherIfFree()
+    }
+
+    /// Puts the weather the latest report asks for on the screen, unless the user has just
+    /// chosen some other weather by hand: that stays for one turn, as it does with the other
+    /// kinds of automatic weather, and then the real weather comes back.
+    private func showRealWeatherIfFree(now: Date = Date()) {
+        guard settings.weatherRhythm == .real, settings.isEnabled, !isForecasting, let recipe = realRecipe else { return }
+        if let held = heldByHandUntil {
+            guard now >= held else { return }
+            heldByHandUntil = nil
+        }
+        guard !recipe.matches(settings) else { return }
+        isForecasting = true
+        recipe.apply(to: settings)
+        isForecasting = false
+        settings.weatherChangedAt = now
+        Narrator.say("real weather: showing \(debugWeatherLine())")
+    }
+
+    /// Notices weather set by hand while real weather is being matched.
+    private func noteWeatherSetByHand() {
+        let now = WeatherScene.Recipe(
+            effect: settings.effect, intensity: settings.intensity, wind: settings.wind,
+            gusts: settings.gustyWind, lightning: settings.lightning
+        )
+        defer { lastWeatherSet = now }
+        guard settings.weatherRhythm == .real, !isForecasting, realRecipe != nil,
+              let before = lastWeatherSet, before != now else { return }
+        heldByHandUntil = Date().addingTimeInterval(RealWeather.interval)
+        Narrator.say("real weather: set by hand, held for \(Int(RealWeather.interval)) s")
+    }
+
     /// Developer aid: what the weather is set to, on one line.
     private func debugWeatherLine() -> String {
         let scene = WeatherScene.current(in: settings)?.rawValue ?? "none"
@@ -827,14 +1382,26 @@ final class OverlayManager {
             + "scene=\(scene) rhythm=\(settings.weatherRhythm.rawValue) enabled=\(settings.isEnabled)"
     }
 
+    /// Brings what can be heard in line with the weather. Nothing sounds unless Sounds is on,
+    /// and nothing sounds while the weather is not showing.
+    private func updateSound() {
+        let mix = SoundMix.of(
+            settings.effect, intensity: settings.intensity, wind: settings.wind, gusts: settings.gustyWind, isNight: isDark
+        )
+        let showing = settings.isEnabled && plan.isRunning && !controllers.isEmpty
+        sound.set(mix, volume: settings.soundVolume, isOn: settings.sounds && showing)
+    }
+
     /// Brings the extras in line with the settings and with whether it is snowing.
     private func updateExtras() {
+        updateSound()
         // Things made of snow stand for as long as it is cold enough, which it is in snow and in
         // hail. In anything milder the snowmen melt where they stand, and what they leave dries up
         // as the rain water does. They grow back when it is cold again.
         let showing = settings.isEnabled && !plan.hidesOverlay
         let falling = isSnowing ? CGFloat(settings.intensity) : 0
         snowmen.sweepsSnow = settings.sweepsSnowballs
+        snowmen.drawsInSnow = settings.drawsInSnow
         snowmen.setThaw(
             over: Handover.snow(under: settings.effect).lifetime,
             drying: Handover.water(under: settings.effect).lifetime
@@ -846,6 +1413,7 @@ final class OverlayManager {
         penguins.setAway(!Handover.isFreezing(settings.effect))
         penguins.setVisible(showing)
         penguins.setSnowfall(falling)
+        penguins.setNight(isBedtime)
         penguins.setAwake(plan.isRunning)
         penguins.setSurfaces(snowmen.edges)
         controllers.values.forEach { $0.setPloughsAutomatically(settings.ploughsDockAutomatically) }
@@ -863,28 +1431,30 @@ final class OverlayManager {
             clickMonitor = nil
         }
 
-        let wantsSleigh = isSnowing && settings.sleighVisits
-        if wantsSleigh, sleighTimer == nil {
-            scheduleSleigh()
-        } else if !wantsSleigh {
-            sleighTimer?.invalidate()
-            sleighTimer = nil
+        // Something crosses the sky now and then, in the kinds of weather that have something.
+        let wantsFlyBys = plan.isRunning && settings.flyBys && !controllers.isEmpty
+            && FlyBy.of(settings.effect, isNight: isDark) != nil
+        if wantsFlyBys, flyByTimer == nil {
+            scheduleFlyBy()
+        } else if !wantsFlyBys {
+            flyByTimer?.invalidate()
+            flyByTimer = nil
         }
     }
 
-    /// The sleigh comes by every few minutes, never on a fixed beat.
-    private func scheduleSleigh() {
-        let timer = Timer(timeInterval: .random(in: 240...540), repeats: false) { [weak self] _ in
+    /// One comes by every few minutes, never on a fixed beat.
+    private func scheduleFlyBy() {
+        let timer = Timer(timeInterval: .random(in: FlyBy.wait), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.sleighTimer = nil
-                self.sendSleigh()
+                self.flyByTimer = nil
+                self.sendFlyBy()
                 self.updateExtras()
             }
         }
         timer.tolerance = 10
         RunLoop.main.add(timer, forMode: .common)
-        sleighTimer = timer
+        flyByTimer = timer
     }
 
     // MARK: - Settings
@@ -901,6 +1471,7 @@ final class OverlayManager {
         let scene = WeatherScene.current(in: settings)
         let sceneChanged = scene != lastScene
         lastScene = scene
+        noteWeatherSetByHand()
         // Weather chosen by hand, a kind or a scene, stays for a full turn before it next changes by itself.
         if kindChanged || sceneChanged, !isForecasting, settings.weatherRhythm != .off, settings.weatherChangedAt != nil {
             settings.weatherChangedAt = Date()
@@ -908,6 +1479,7 @@ final class OverlayManager {
 
         syncOverlays()
         controllers.values.forEach { $0.setOptions(effectOptions) }
+        controllers.values.forEach { $0.setSideOptions(sideOptions) }
         if kindChanged {
             applyWeather()
         } else if weatherTimer == nil {
@@ -971,11 +1543,17 @@ final class OverlayManager {
 
         let newPlan = RunPolicy.plan(for: conditions)
         guard force || newPlan != plan else { return }
+        let wasRunning = plan.isRunning
         plan = newPlan
         controllers.values.forEach { $0.apply(newPlan) }
         updateTracking()
         updateExtras()
         onStatusChange?()
+        // The weather is back on a screen, or has left them all: the real weather is asked
+        // about again at once, or left alone, without waiting for the next minute to come round.
+        if newPlan.isRunning != wasRunning, settings.weatherRhythm == .real {
+            DispatchQueue.main.async { [weak self] in self?.forecastIfDue() }
+        }
     }
 
     private func renderingDidChange() {

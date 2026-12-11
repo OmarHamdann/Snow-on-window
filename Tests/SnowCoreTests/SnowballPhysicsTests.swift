@@ -611,7 +611,7 @@ struct ShortcutTests {
     @Test func theKeyCodesAreThoseOfTheLettersShown() {
         // Where each letter sits on an ANSI keyboard, which is what macOS registers a shortcut by.
         let codes: [Character: UInt32] = [
-            "A": 0, "S": 1, "G": 5, "C": 8, "B": 11, "W": 13, "R": 15, "P": 35, "L": 37, "N": 45,
+            "A": 0, "S": 1, "G": 5, "C": 8, "B": 11, "W": 13, "R": 15, "P": 35, "L": 37, "K": 40, "N": 45,
         ]
         for action in ShortcutAction.allCases {
             #expect(codes[action.key] == action.keyCode, "\(action)")
@@ -632,17 +632,23 @@ struct ShortcutTests {
         #expect(!ShortcutModifiers.controlOption.usesShift)
     }
 
-    @Test func onlyTheWeatherItselfCanBeChangedWithoutSnow() {
+    @Test func theWeatherAndTheFlyBysNeedNoSnow() {
         // Switching the weather on or off, and moving on to the next scene, work whatever the weather.
         #expect(!ShortcutAction.toggleWeather.needsSnow)
         #expect(!ShortcutAction.nextScene.needsSnow)
-        for action in ShortcutAction.allCases where action != .toggleWeather && action != .nextScene {
+        // Something flies past in most kinds of weather, not only in the snow.
+        #expect(!ShortcutAction.sendFlyBy.needsSnow)
+        #expect(!ShortcutAction.postcard.needsSnow)
+        let whateverTheWeather: Set<ShortcutAction> = [.toggleWeather, .nextScene, .sendFlyBy, .postcard]
+        for action in ShortcutAction.allCases where !whateverTheWeather.contains(action) {
             #expect(action.needsSnow, "\(action)")
         }
     }
 
     @Test func theWeatherShortcutsComeFirstInTheList() {
-        // The note under the list in Settings says "all but the first two".
-        #expect(Array(ShortcutAction.allCases.prefix(2)) == [.toggleWeather, .nextScene])
+        // The note under the list in Settings says "all but the first four".
+        #expect(Array(ShortcutAction.allCases.prefix(4)) == [.toggleWeather, .nextScene, .sendFlyBy, .postcard])
+        let theRest = ShortcutAction.allCases.dropFirst(4).filter { !$0.needsSnow }
+        #expect(theRest.isEmpty)
     }
 }

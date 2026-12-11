@@ -53,17 +53,56 @@ import SnowCore
 ///   head) and `snowmen=shed` (knocks the snow off every hat). Changing the weather itself, with
 ///   `rain`, `snow`, `hail`, `leaves` and so on, is what shows one kind handing over to another:
 ///   `piles=list` and `snowmen=list` then also say what is still lying about and how far it has gone.
+///   For the rest of version 3: `fog`, `aurora` and `clear` (the new kinds of weather),
+///   `night=on`, `night=off` and `night=clock` (dark out, and bedtime for the penguins, whatever
+///   the hour), `sky=dusk` and `moon=14` (how the wallpaper's sky is painted), `penguin=chick`,
+///   `penguin=hop`, `penguin=slide`, `igloo=build`, `igloo=knock` and `igloo=remove`,
+///   `snowman=pluck-hat`, `snowman=toss-scarf`, `snowman=wear`, `snowman=headshot` and the rest of
+///   the dressing-up, `occasion=ramadan` and `occasion=newYear+ownDay`, `play=fireworks` (any
+///   `PlayCommand` by name), `animals=off` and `kite=on` (any `PlaySwitch` by name), `sound`
+///   (says what is playing and how loud), `volume=0.3`, `trigger=thunder`,
+///   `draw=300x70@900x70` (the pointer drawn gently through the snow from one spot to the
+///   other), `game=list`, `game=tinCans`, `game=skittles@roll`, `flyby` (sends whatever flies
+///   past in this weather), `trigger=kite-away` and `shortcut=postcard@700x400` (saves a
+///   postcard of the screen that spot is on). The comments beside the parser in
+///   `OverlayManager` have the whole of it.
+///   For real weather: `rhythm=real`, `town=Berlin@52.5x13.4` (chooses a town without a
+///   search) and `town=none`, `find=Berlin` (searches, as the settings window would), `real`
+///   (says how things stand), `real=look` (asks now, as Ask Now does),
+///   `real=/some/answer.json` (the weather service's answers are read from that file from then
+///   on, and it is asked at once), `real=held` and `real=free` (as though the weather had just
+///   been chosen by hand, or had not).
+/// - `SNOWDRIFT_OFFLINE=1` (read by `RealWeatherService`) keeps the app off the internet whatever
+///   is chosen: real weather then finds the service unreachable.
+/// - `SNOWDRIFT_WEATHER_FILE=/some/answer.json` and `SNOWDRIFT_PLACES_FILE=/some/places.json`
+///   (read by `RealWeatherService`) give the weather service's answers from files instead.
+/// - `SNOWDRIFT_MUTE=1` (read by `SoundPlayer`) goes through every step of making and playing
+///   the sounds with the volume at nothing, and `SNOWDRIFT_SOUND_DIR=/some/folder` writes each
+///   sound the app makes there as a WAV file.
 /// - `SNOWDRIFT_WALLPAPER_DRY_RUN=1` (read by `WallpaperManager`) paints and saves wallpapers and decides
 ///   what to show, but never changes the real desktop picture; it prints what it would have done.
-/// - `SNOWDRIFT_SUPPORT_DIR=/some/folder` (read by `WallpaperManager`) keeps the paintings there
-///   instead of in Application Support.
-/// - `SNOWDRIFT_ART_DIR=/some/folder` writes every picture the app draws there as a PNG.
+/// - `SNOWDRIFT_SUPPORT_DIR=/some/folder` (read by `WallpaperManager` and `OverlayManager`) keeps
+///   the paintings and the postcards there instead of in Application Support.
+/// - `SNOWDRIFT_ART_DIR=/some/folder` writes every picture the app draws there as a PNG. With
+///   `SNOWDRIFT_ART_ONLY=1` the small pictures only, see-through and without the wallpapers,
+///   and a file called `done` once they are all written.
 /// - `SNOWDRIFT_DEFAULTS_SUITE=name` (read by `AppDelegate`) keeps settings in a separate store, so
 ///   testing never changes the real preferences.
 /// - `SNOWDRIFT_ASSUME_AWAKE=1` (read by `OverlayManager`) keeps the snow going while the display is asleep,
 ///   the screen is locked, or the overlay is covered.
 /// - `SNOWDRIFT_FAKE_POWER=battery`, `lowpower` or `mains` (read by `PowerMonitor`) tries each power rule regardless of the real supply.
 /// - `SNOWDRIFT_ACCUMULATION=5` (read by `SnowEffect`) makes piles build five times faster.
+/// Developer aid (`SNOWDRIFT_DEBUG=1`): says on standard error what the animals and the other
+/// things that act by themselves are doing, as they do it. Silent in normal use.
+enum Narrator {
+    static let isOn = ProcessInfo.processInfo.environment["SNOWDRIFT_DEBUG"] == "1"
+
+    static func say(_ what: @autoclosure () -> String) {
+        guard isOn else { return }
+        FileHandle.standardError.write(Data((what() + "\n").utf8))
+    }
+}
+
 @MainActor
 final class DebugTools {
     private let controllers: () -> [OverlayWindowController]
@@ -72,9 +111,18 @@ final class DebugTools {
     /// Writes every picture the app draws to `directory` as PNGs on a dark backdrop.
     static func writeArtwork(to directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let smallOnly = ProcessInfo.processInfo.environment["SNOWDRIFT_ART_ONLY"] == "1"
         for (name, image) in Artwork.catalogue() {
             guard let image else { continue }
-            writePNG(image, to: directory.appendingPathComponent("\(name).png"))
+            if smallOnly {
+                writePNG(image, to: directory.appendingPathComponent("\(name).png"), backdrop: .clear)
+            } else {
+                writePNG(image, to: directory.appendingPathComponent("\(name).png"))
+            }
+        }
+        if smallOnly {
+            FileManager.default.createFile(atPath: directory.appendingPathComponent("done").path, contents: nil)
+            return
         }
         // The wallpapers too, at a size that is quick to look over, with how long a full-size one takes.
         for effect in EffectKind.allCases {
@@ -87,6 +135,21 @@ final class DebugTools {
             FileHandle.standardError.write(Data(
                 "wallpaper \(effect.rawValue): painted 2940x1912 in \(String(format: "%.2f", seconds)) s, \(size / 1024) KB\n".utf8
             ))
+        }
+        // And under each sky of the day, small, with a different moon in each night.
+        let small = CGSize(width: 1470, height: 956)
+        for (index, effect) in EffectKind.allCases.enumerated() {
+            for part in DayPart.allCases {
+                let sky = SkyLook(part: part, moonStep: 3 + index * 3, southern: index == 4)
+                guard let painting = WallpaperPainter.paint(effect, sky: sky, pixelSize: small) else { continue }
+                WallpaperPainter.write(painting, to: directory.appendingPathComponent("sky-\(effect.rawValue)-\(part.rawValue).jpg"))
+            }
+        }
+        // The moon through its month, as the paintings show it.
+        for step in stride(from: 0, to: MoonPhase.steps, by: 2) {
+            let sky = SkyLook(part: .night, moonStep: step)
+            guard let painting = WallpaperPainter.paint(.clear, sky: sky, pixelSize: small) else { continue }
+            WallpaperPainter.write(painting, to: directory.appendingPathComponent(String(format: "moon-%02d.jpg", step)))
         }
     }
 
@@ -135,6 +198,10 @@ final class DebugTools {
         return tools
     }
 
+    /// Draws the snowmen and penguins on a screen into a snapshot of it. Given a context in
+    /// points with its origin at the bottom-left corner of the screen, and the screen's frame.
+    var drawCharacters: ((CGContext, CGRect) -> Void)?
+
     private init(controllers: @escaping () -> [OverlayWindowController]) {
         self.controllers = controllers
     }
@@ -159,8 +226,13 @@ final class DebugTools {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     for (index, controller) in self.controllers().enumerated() {
-                        guard let image = controller.renderSnapshot() else { continue }
-                        let name = "screen\(index)-t\(Int(time)).png"
+                        let frame = controller.geometry.frame
+                        guard let image = controller.renderSnapshot(adding: { [weak self] context in
+                            self?.drawCharacters?(context, frame)
+                        }) else { continue }
+                        // A whole number of seconds is written plainly, anything else to a tenth.
+                        let stamp = time == time.rounded() ? "\(Int(time))" : String(format: "%.1f", time)
+                        let name = "screen\(index)-t\(stamp).png"
                         Self.writePNG(image, to: directory.appendingPathComponent(name))
                         let clear = Int((Self.transparentShare(of: image) * 100).rounded())
                         let drift = String(format: "%.2f", Double(controller.debugDeviation))

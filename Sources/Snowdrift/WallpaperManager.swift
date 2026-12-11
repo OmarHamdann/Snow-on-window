@@ -87,6 +87,10 @@ final class DryRunDesktop: WallpaperDesktop {
 /// the app's folder in Application Support. The user's own wallpaper is remembered before the
 /// first painting goes up, and put back when the option is switched off, when the weather is
 /// switched off, and when the app quits.
+///
+/// Where the user has asked for it, the painting also follows the clock: the manager looks at
+/// the time once a minute, and when dawn turns to day, or one night's moon to the next, the
+/// painting for the new hour goes up.
 @MainActor
 final class WallpaperManager {
     private let settings: Settings
@@ -96,6 +100,26 @@ final class WallpaperManager {
     /// Paintings being made right now, so the same one is not started twice.
     private var inProgress = Set<URL>()
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
+    private var clockTimer: Timer?
+    /// The sky the paintings were last chosen for, to tell when the hour has moved on.
+    private var lastSky: SkyLook?
+    /// The moon whose old paintings were last cleared out.
+    private var clearedForMoon: Int?
+
+    /// When the sun rises and sets where the user is, if something that knows has said. Left
+    /// alone, the usual times for the season are gone by.
+    var sunTimes: SunTimes? {
+        didSet { if sunTimes != oldValue { reconcile() } }
+    }
+
+    /// Developer aid: the sky to paint whatever the clock says.
+    var debugSky: SkyLook? {
+        didSet { reconcile() }
+    }
+
+    /// How long a night painting is kept after its moon has passed. A Space that has not been
+    /// looked at since may still be showing it.
+    private static let keepsOldMoons: TimeInterval = 7 * 86400
 
     init(settings: Settings) {
         self.settings = settings
@@ -124,11 +148,19 @@ final class WallpaperManager {
         observe(NotificationCenter.default, NSApplication.didChangeScreenParametersNotification)
         // Each Space has its own wallpaper, and only the one in view can be changed.
         observe(NSWorkspace.shared.notificationCenter, NSWorkspace.activeSpaceDidChangeNotification)
+        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.minuteDidPass() }
+        }
+        timer.tolerance = 20
+        RunLoop.main.add(timer, forMode: .common)
+        clockTimer = timer
         reconcile()
     }
 
     /// The app is quitting: put the user's own pictures back.
     func stop() {
+        clockTimer?.invalidate()
+        clockTimer = nil
         observers.forEach { $0.center.removeObserver($0.token) }
         observers.removeAll()
         switcher.reconcile(screens: screens().map(\.identifier), wanted: [:])
@@ -148,10 +180,42 @@ final class WallpaperManager {
         }
     }
 
+    /// The sky the paintings are to show now, or nil where they are not to follow the clock.
+    private var sky: SkyLook? {
+        guard settings.wallpaperFollowsClock else { return nil }
+        if let debugSky { return debugSky }
+        let southern = Hemisphere.isSouthern(regionCode: Locale.current.region?.identifier)
+        return SkyLook.at(Date(), calendar: .current, southern: southern, sun: sunTimes)
+    }
+
+    /// Once a minute, while paintings are up and follow the clock: has the hour moved on?
+    private func minuteDidPass() {
+        guard settings.changesWallpaper, settings.isEnabled, settings.wallpaperFollowsClock else { return }
+        if sky != lastSky { reconcile() }
+    }
+
+    /// Clears out night paintings whose moon is past, once they are old enough that no Space is
+    /// likely to be showing one still.
+    private func clearOldMoons(keeping step: Int) {
+        guard clearedForMoon != step else { return }
+        clearedForMoon = step
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: library.directory.path) else { return }
+        let now = Date()
+        for name in WallpaperLibrary.nightPaintings(in: names, notOf: step) {
+            let url = library.directory.appendingPathComponent(name)
+            guard let made = (try? manager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+                  now.timeIntervalSince(made) > Self.keepsOldMoons else { continue }
+            try? manager.removeItem(at: url)
+        }
+    }
+
     /// Works out which painting each screen should show, starts painting any that do not exist yet,
     /// and lets the switcher put up or take down whatever needs it.
     private func reconcile() {
         let all = screens()
+        let sky = sky
+        lastSky = sky
         var wanted: [String: URL] = [:]
         // Screens whose painting is still being made. They are left exactly as they are until it is
         // ready, so the old picture does not flash up between one painting and the next.
@@ -159,26 +223,29 @@ final class WallpaperManager {
 
         if settings.changesWallpaper, settings.isEnabled {
             let effect = settings.effect
+            // Weather of the night has a night sky at any hour.
+            let look = sky?.suited(to: effect)
             for screen in all where settings.isScreenEnabled(screen.identifier) {
-                let url = library.fileURL(for: effect, pixelSize: screen.pixelSize)
+                let url = library.fileURL(for: effect, sky: look, pixelSize: screen.pixelSize)
                 if FileManager.default.fileExists(atPath: url.path) {
                     wanted[screen.identifier] = url
                 } else {
                     waiting.insert(screen.identifier)
-                    paint(effect, pixelSize: screen.pixelSize, to: url)
+                    paint(effect, sky: look, pixelSize: screen.pixelSize, to: url)
                 }
             }
+            if let look, waiting.isEmpty { clearOldMoons(keeping: look.moonStep) }
         }
         let ready = all.map(\.identifier).filter { !waiting.contains($0) }
         switcher.reconcile(screens: ready, wanted: wanted)
     }
 
     /// Paints one wallpaper in the background and comes back to put it up when it is ready.
-    private func paint(_ effect: EffectKind, pixelSize: CGSize, to url: URL) {
+    private func paint(_ effect: EffectKind, sky: SkyLook?, pixelSize: CGSize, to url: URL) {
         guard !inProgress.contains(url) else { return }
         inProgress.insert(url)
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let saved = WallpaperPainter.paint(effect, pixelSize: pixelSize).map { WallpaperPainter.write($0, to: url) } ?? false
+            let saved = WallpaperPainter.paint(effect, sky: sky, pixelSize: pixelSize).map { WallpaperPainter.write($0, to: url) } ?? false
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }

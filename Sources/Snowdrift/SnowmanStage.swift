@@ -14,7 +14,8 @@ private final class PiecePanel: NSPanel {
 
 /// The picture of a snowman or snowball, and the mouse handling that lets it be picked up and put down.
 private final class PieceView: NSView {
-    var onGrab: (() -> Void)?
+    /// The mouse has begun to drag it. Passes where in the window the pointer took hold.
+    var onGrab: ((_ hold: CGPoint) -> Void)?
     /// The mouse moved while holding it. Passes where the pointer is, and where the window's corner
     /// would be if the piece simply followed the pointer.
     var onCarry: ((_ pointer: CGPoint, _ origin: CGPoint) -> Void)?
@@ -22,6 +23,9 @@ private final class PieceView: NSView {
     var onClick: (() -> Void)?
     var onRemove: (() -> Void)?
     var removeTitle: () -> String = { "" }
+    /// Whatever else its menu offers just now, above "Remove", and what each does.
+    var extraMenu: () -> [(title: String, action: () -> Void)] = { [] }
+    private var extraActions: [() -> Void] = []
 
     /// Where in the window the pointer took hold, so the piece does not jump under it.
     private var hold = CGPoint.zero
@@ -42,7 +46,7 @@ private final class PieceView: NSView {
             // A few points of slack, so a click with an unsteady hand is still a click.
             guard hypot(origin.x - window.frame.minX, origin.y - window.frame.minY) > 3 else { return }
             wasCarried = true
-            onGrab?()
+            onGrab?(hold)
         }
         onCarry?(pointer, origin)
     }
@@ -55,6 +59,14 @@ private final class PieceView: NSView {
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
         menu.userInterfaceLayoutDirection = Localizer.shared.layoutDirection
+        let extras = extraMenu()
+        extraActions = extras.map(\.action)
+        for (index, extra) in extras.enumerated() {
+            let item = NSMenuItem(title: extra.title, action: #selector(runExtra(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            menu.addItem(item)
+        }
         let item = NSMenuItem(title: removeTitle(), action: #selector(remove), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
@@ -63,6 +75,11 @@ private final class PieceView: NSView {
 
     @objc private func remove() {
         onRemove?()
+    }
+
+    @objc private func runExtra(_ sender: NSMenuItem) {
+        guard extraActions.indices.contains(sender.tag) else { return }
+        extraActions[sender.tag]()
     }
 
     // A click on a snowman acts on the snowman; it does not first have to "activate" anything.
@@ -88,8 +105,14 @@ private final class PieceView: NSView {
 /// rolls and grows, let go over another it stacks, and let go mid-swing it is thrown. Three stacked
 /// become a snowman.
 ///
-/// Where each snowman stands is saved in the app's settings. Loose snowballs are not: they melt
-/// when the snow stops.
+/// What a snowman wears comes off: its hat, its scarf, its carrot and each of its arms can be
+/// taken hold of and pulled away, carried about, tossed, and put on another snowman that has
+/// none. A snowball on the head knocks a hat off, a squall now and then takes one, and a snowman
+/// rocked almost over loses it.
+///
+/// Where each snowman stands and what it wears are saved in the app's settings. Loose snowballs
+/// are not: they melt when the snow stops. Nor are the things lying about that snowmen wore:
+/// those go back on the snowman they came off.
 @MainActor
 final class SnowmanStage {
     /// A snowball that has broken, for the weather to turn back into snow.
@@ -118,6 +141,10 @@ final class SnowmanStage {
         case snowman
         /// One snowball, or two stacked, on the way to being a snowman. Radii from the bottom up.
         case snowballs([CGFloat])
+        /// Something a snowman wears that is off the snowman: lying about, in the air or in the hand.
+        /// `look` is which hat or scarf it is. `owner` is the snowman it came off, which gets it
+        /// back if it is still lying about when the snow stops.
+        case garment(SnowmanGarment, look: Int, owner: String?)
     }
 
     private struct Standing {
@@ -170,6 +197,10 @@ final class SnowmanStage {
         var cap = Ramp()
         /// Melted and dried up. Its window is put away until the snow comes back.
         var isAway = false
+        /// What a snowman has on.
+        var outfit = SnowmanOutfit.complete(variant: 0)
+        /// For something tossed: how long it had been in the air when it was last moved.
+        var flownFor: CGFloat = 0
     }
 
     /// The layers of a snowman that melt each in their own way.
@@ -182,16 +213,33 @@ final class SnowmanStage {
         /// The hat comes down with the head, and tips over at the last.
         let hatCarrier: CALayer
         let hat: CALayer
-        /// The snow on the hat.
-        let cap: CALayer
+        /// The snow on the hat. A hat of another shape gets a new one, as wide as its top.
+        var cap: CALayer
+        /// The other things it wears that come off: they melt with the rest of it. The arm that
+        /// waves is the fourth, and is kept with the piece.
+        let scarf: CALayer
+        let nose: CALayer
+        let leftArm: CALayer
+        /// Which hat the hat layer is showing, once it has shown one.
+        var hatLook: Int?
         /// How far above its feet the hat sits, and where the top of the hat is in its picture,
         /// both at the standard size.
-        let headHeight: CGFloat
-        let hatTop: CGPoint
+        var headHeight: CGFloat
+        var hatTop: CGPoint
     }
 
     private let settings: Settings
     private var standing: [String: Standing] = [:]
+    /// The things snowmen wore that are off them, oldest first.
+    private var looseGarments: [String] = []
+    /// Those of them that a blow or the wind took, and no hand has touched since: they find
+    /// their way back by and by.
+    private var strays: Set<String> = []
+    /// A drag that began on something a snowman was wearing: the snowman's window goes on getting
+    /// the mouse, and what it reports is about the thing that came off in the hand.
+    private var redirect: [String: String] = [:]
+    /// Developer aid: how long things lie about before they go home or fade, to save waiting.
+    var debugPatience: TimeInterval?
     /// Loose snowballs in the order they were made.
     private var looseOrder: [String] = []
     /// Everything a piece can stand on, in AppKit screen coordinates (y up).
@@ -221,6 +269,17 @@ final class SnowmanStage {
     var sweepsSnow = true {
         didSet { updateSweeping() }
     }
+
+    /// Whether the pointer leaves its mark in settled snow as it goes through it.
+    var drawsInSnow = true {
+        didSet { updateSweeping() }
+    }
+
+    /// Told that the pointer went from one spot to another, in AppKit screen coordinates, so that
+    /// any settled snow on the way can take the mark of it.
+    var onPress: ((_ from: CGPoint, _ to: CGPoint) -> Void)?
+    /// When the pointer was last looked at. After a gap, where it was before means nothing.
+    private var lastSweepLook: CFTimeInterval = 0
 
     /// Asked how deep the snow is on an edge at a spot, in AppKit screen coordinates.
     var onSnowDepth: ((Surface.Owner, CGPoint) -> CGFloat)?
@@ -290,6 +349,21 @@ final class SnowmanStage {
     private static let newBallDrop: CGFloat = 50
     /// A window going up or down faster than this, in points per second, jolts what stands on it into a hop.
     private static let joltingSpeed: CGFloat = 700
+    /// How many things snowmen wore may lie about at once. One more, and the oldest goes home.
+    private static let garmentLimit = 12
+    /// The clear part of a loose garment's picture under the thing itself, at the standard size.
+    private static let garmentFoot: CGFloat = 2
+    /// Let go while the hand is moving at least this fast, in points per second, a garment is tossed.
+    private static let tossingSpeed: CGFloat = 170
+    private static let fastestToss: CGFloat = 1100
+    /// What a blow or the wind took goes back to its snowman after lying this long untouched,
+    /// and what belongs to no snowman any more fades away after this long.
+    private static let strayTime: TimeInterval = 180
+    private static let ownerlessTime: TimeInterval = 600
+    /// A snowman that has melted further than this cannot be dressed or undressed: there is not
+    /// enough of it left in shape.
+    private static let dressableMelt: CGFloat = 0.05
+
     /// A snowman rocked further over than this, in radians, loses the snow off its hat.
     private static let capLosingLean: CGFloat = 0.12
 
@@ -298,8 +372,8 @@ final class SnowmanStage {
         hidesFromScreenCapture = settings.hidesFromScreenCapture
     }
 
-    /// How many snowmen and loose snowballs there are.
-    var count: Int { settings.snowmen.count + looseOrder.count }
+    /// How many snowmen and loose snowballs there are, and things lying about that snowmen wore.
+    var count: Int { settings.snowmen.count + looseOrder.count + looseGarments.count }
 
     /// Shows or hides everything. These are winter things, so they are out only while it snows.
     func setVisible(_ visible: Bool) {
@@ -375,7 +449,7 @@ final class SnowmanStage {
     /// another is not built on top of one. The x of each, in AppKit screen coordinates.
     func standingAlongBottom(of frame: CGRect) -> [CGFloat] {
         standing.values.compactMap { piece -> CGFloat? in
-            guard !isSingleBall(piece), piece.perch == .ground || piece.perch == .dock,
+            guard !isSingleBall(piece), !isGarment(piece), piece.perch == .ground || piece.perch == .dock,
                   piece.spot.x >= frame.minX, piece.spot.x <= frame.maxX else { return nil }
             return piece.spot.x
         }
@@ -387,9 +461,14 @@ final class SnowmanStage {
 
     /// The stretch of its edge that each snowman and snowball out on the desktop takes up, for
     /// whatever else walks about there to go round.
-    func footprints() -> [(owner: Surface.Owner, stretch: ClosedRange<CGFloat>)] {
+    /// - Parameter ballsToo: Without them, only what stays where it is put: the snowmen.
+    func footprints(ballsToo: Bool = true) -> [(owner: Surface.Owner, stretch: ClosedRange<CGFloat>)] {
         standing.values.compactMap { piece in
-            guard let owner = piece.perch, !piece.isCovered, !piece.isCarried, !isSlush(piece) else { return nil }
+            // A hat lying on the ground is stepped over.
+            guard let owner = piece.perch, !piece.isCovered, !piece.isCarried, !isSlush(piece), !isGarment(piece) else {
+                return nil
+            }
+            if !ballsToo, isSingleBall(piece) { return nil }
             let half = max((piece.panel.frame.width - piece.room * 2) / 2, 4)
             return (owner, (piece.spot.x - half)...(piece.spot.x + half))
         }
@@ -415,6 +494,9 @@ final class SnowmanStage {
     func removeAll() {
         for id in looseOrder { discard(id) }
         looseOrder.removeAll()
+        for id in looseGarments { discard(id) }
+        looseGarments.removeAll()
+        strays.removeAll()
         settings.snowmen = []
         sync()
     }
@@ -423,6 +505,12 @@ final class SnowmanStage {
         if looseOrder.contains(id) {
             discard(id)
             looseOrder.removeAll { $0 == id }
+        } else if looseGarments.contains(id) {
+            // Thrown away, it is gone for good: the snowman it came off goes without.
+            let owner = garmentOwner(id)
+            looseGarments.removeAll { $0 == id }
+            discard(id)
+            if let owner { saveOutfit(owner) }
         } else {
             settings.snowmen = settings.snowmen.filter { $0.id != id }
             sync()
@@ -434,6 +522,8 @@ final class SnowmanStage {
         withdraw(id)
         touched[id] = nil
         lastHop[id] = nil
+        redirect[id] = nil
+        strays.remove(id)
         if pushing == id { pushing = nil }
         guard let piece = standing.removeValue(forKey: id) else { return }
         piece.fall?.invalidate()
@@ -464,9 +554,17 @@ final class SnowmanStage {
             // Unfinished snowballs melt when the snow stops.
             looseOrder.forEach(discard)
             looseOrder.removeAll()
+            // And what was lying about goes back on the snowman it came off: that is how it is
+            // written down, so there is nothing to do but put the loose thing away.
+            looseGarments.forEach(discard)
+            looseGarments.removeAll()
+            redirect.removeAll()
         }
-        for id in Array(standing.keys) where !wanted.contains(id) && !looseOrder.contains(id) {
+        for id in Array(standing.keys)
+        where !wanted.contains(id) && !looseOrder.contains(id) && !looseGarments.contains(id) {
             discard(id)
+            // What it wore that is lying about belongs to nobody now.
+            disown(id)
         }
 
         let screens = NSScreen.screens.map(\.frame)
@@ -525,11 +623,12 @@ final class SnowmanStage {
         let view = PieceView(frame: NSRect(origin: .zero, size: frame.size))
         view.autoresizingMask = [.width, .height]
         view.removeTitle = removeTitle
-        view.onGrab = { [weak self] in self?.grab(id) }
-        view.onCarry = { [weak self] pointer, origin in self?.carry(id, pointer: pointer, origin: origin) }
-        view.onDrop = { [weak self] in self?.drop(id, pointer: NSEvent.mouseLocation) }
+        view.onGrab = { [weak self] hold in self?.grab(id, hold: hold) }
+        view.onCarry = { [weak self] pointer, origin in self?.carryHeld(id, pointer: pointer, origin: origin) }
+        view.onDrop = { [weak self] in self?.dropHeld(id, pointer: NSEvent.mouseLocation) }
         view.onClick = { [weak self] in self?.poke(id) }
         view.onRemove = { [weak self] in self?.remove(id) }
+        view.extraMenu = { [weak self] in self?.menuExtras(for: id) ?? [] }
         view.layer = CALayer()
         view.wantsLayer = true
         panel.contentView = view
@@ -604,14 +703,36 @@ final class SnowmanStage {
         arm.position = shoulder
         trunk.addSublayer(arm)
 
-        let body = CALayer()
-        body.actions = CALayer.noImplicitAnimations
-        body.contents = Artwork.snowman(variant: snowman.variant, raisedArm: false, hat: false)
-        body.frame = figure.bounds
+        // So are the other arm, the scarf and the carrot, so that each can come off. The arm lies
+        // behind the body and the other two in front of it.
+        // Each is as big as the whole picture, and is pinned where the thing itself is, so that
+        // it grows from there when it is put on.
+        func garmentLayer(_ picture: CGImage?, about pin: CGPoint) -> CALayer {
+            let layer = CALayer()
+            layer.actions = CALayer.noImplicitAnimations
+            layer.contents = picture
+            layer.bounds = figure.bounds
+            layer.anchorPoint = CGPoint(x: pin.x / base.width, y: pin.y / base.height)
+            layer.position = pin
+            return layer
+        }
+        let leftArm = garmentLayer(Artwork.snowmanLeftArm(), about: CGPoint(x: 27, y: 62))
+        trunk.addSublayer(leftArm)
+
+        let body = garmentLayer(
+            Artwork.snowman(variant: snowman.variant, raisedArm: false, hat: false, dressed: false),
+            about: CGPoint(x: base.width / 2, y: base.height / 2)
+        )
         trunk.addSublayer(body)
 
+        let scarf = garmentLayer(nil, about: CGPoint(x: 44, y: 76))
+        trunk.addSublayer(scarf)
+        let nose = garmentLayer(Artwork.snowmanNose(), about: CGPoint(x: 44, y: 86.8))
+        trunk.addSublayer(nose)
+
         // The hat is a layer of its own too. It does not melt: it comes down with the head, tips
-        // over, and ends up lying on the heap.
+        // over, and ends up lying on the heap. Which hat it is, and the snow that settles on it,
+        // are filled in with the rest of what it wears.
         let look = abs(snowman.variant) % Artwork.snowmanVariants
         let hatBase = Artwork.snowmanHatBase[look]
         let hatCarrier = CALayer()
@@ -619,14 +740,12 @@ final class SnowmanStage {
         hatCarrier.frame = figure.bounds
         let hat = CALayer()
         hat.actions = CALayer.noImplicitAnimations
-        hat.contents = Artwork.snowmanHat(variant: snowman.variant)
         hat.bounds = figure.bounds
         hat.anchorPoint = CGPoint(x: Self.snowmanFeet.x / base.width, y: hatBase / base.height)
         hat.position = CGPoint(x: Self.snowmanFeet.x, y: hatBase)
         hatCarrier.addSublayer(hat)
         figure.addSublayer(hatCarrier)
 
-        // And the snow that settles on the hat, which starts as nothing.
         let seat = Artwork.snowmanHatTops[look]
         let cap = SnowCapLayer.make(width: seat.width)
         cap.position = CGPoint(x: seat.x, y: seat.y)
@@ -662,9 +781,48 @@ final class SnowmanStage {
         )
         made.parts = Parts(
             trunk: trunk, slush: slush, slushHolder: slushHolder, hatCarrier: hatCarrier, hat: hat, cap: cap,
+            scarf: scarf, nose: nose, leftArm: leftArm,
             headHeight: hatBase - Self.snowmanFeet.y, hatTop: CGPoint(x: seat.x, y: seat.y)
         )
+        made.outfit = snowman.worn
+        showOutfit(&made)
         return made
+    }
+
+    /// Shows a snowman in what it has on: each thing in the look it has, and nothing of what
+    /// it has not.
+    private func showOutfit(_ piece: inout Standing) {
+        guard var parts = piece.parts else { return }
+        let outfit = piece.outfit
+        let base = Artwork.snowmanSize
+        let arm = piece.arm
+        CALayer.withoutAnimation {
+            parts.scarf.isHidden = outfit.scarf == nil
+            if let look = outfit.scarf { parts.scarf.contents = Artwork.snowmanScarf(look: look) }
+            parts.nose.isHidden = !outfit.nose
+            parts.leftArm.isHidden = !outfit.leftArm
+            arm?.isHidden = !outfit.rightArm
+            parts.hat.isHidden = outfit.hat == nil
+            // What is left of it when it melts has the scarf and the carrot in it only if it wore them.
+            parts.slush.contents = Artwork.snowmanSlush(scarf: outfit.scarf, nose: outfit.nose)
+            guard let look = outfit.hat, look != parts.hatLook else { return }
+            // Each hat sits at its own height on a head, and holds its own width of snow.
+            let index = abs(look) % Artwork.snowmanVariants
+            let hatBase = Artwork.snowmanHatBase[index]
+            let seat = Artwork.snowmanHatTops[index]
+            parts.hat.contents = Artwork.snowmanHat(variant: look)
+            parts.hat.anchorPoint = CGPoint(x: Self.snowmanFeet.x / base.width, y: hatBase / base.height)
+            parts.hat.position = CGPoint(x: Self.snowmanFeet.x, y: hatBase)
+            parts.cap.removeFromSuperlayer()
+            let cap = SnowCapLayer.make(width: seat.width)
+            cap.position = CGPoint(x: seat.x, y: seat.y)
+            parts.hat.addSublayer(cap)
+            parts.cap = cap
+            parts.headHeight = hatBase - Self.snowmanFeet.y
+            parts.hatTop = CGPoint(x: seat.x, y: seat.y)
+            parts.hatLook = look
+        }
+        piece.parts = parts
     }
 
     /// The clear width something that tall needs at each side to lean as far as it can before it goes over.
@@ -816,6 +974,9 @@ final class SnowmanStage {
                 center: CGPoint(x: piece.spot.x, y: piece.spot.y + piece.roll.radius), roll: piece.roll,
                 phase: piece.perch.map { .resting(on: $0) } ?? .airborne
             ), as: id)
+        case .garment:
+            // A hat lying about is in nothing's way, and nothing knocks it.
+            break
         }
     }
 
@@ -925,13 +1086,15 @@ final class SnowmanStage {
             land(first, hard: false)
             land(second, hard: false)
 
-        case .struck(let id, let speed):
+        case .struck(let id, let speed, let point, let velocity):
             // It flinches, and a snowman throws up its arm.
             if speed > 500 { land(id, hard: true) }
             // And the snow is knocked off its hat.
             if speed > 300 { dropCap(id) }
             wave(id)
             touched[id] = now
+            // A blow on the head takes the hat with it.
+            knockHat(off: id, at: point, velocity: velocity, speed: speed)
 
         case .stacked(let id, let target):
             looseOrder.removeAll { $0 == id }
@@ -987,6 +1150,8 @@ final class SnowmanStage {
         onPuff?(CGPoint(x: middle.x, y: middle.y + piece.panel.frame.height * 0.45))
 
         let wasSnowman = !looseOrder.contains(id)
+        // What it wore lands round about.
+        if wasSnowman { scatterOutfit(of: id) }
         looseOrder.removeAll { $0 == id }
         discard(id)
         // The snowballs it came apart into do not last, if it is not cold enough.
@@ -1038,6 +1203,10 @@ final class SnowmanStage {
                     return
                 }
                 piece.perch = body.owner
+                // Its edge is not to be found just now. It lies at the height of its own
+                // underside, and that is remembered, so that when the edge is found again the
+                // ball is not taken to have been lifted or lowered by it.
+                piece.perchOrigin = underside
             }
         }
         piece.spot = underside
@@ -1065,6 +1234,7 @@ final class SnowmanStage {
         switch piece.kind {
         case .snowman: base = Self.snowmanBase
         case .snowballs(let radii): base = radii[0]
+        case .garment: return
         }
         // It rocks the way anything with a round bottom does: the bottom ball rolls a little
         // along what it stands on, and everything above turns with it. Leaning towards +x is clockwise.
@@ -1080,6 +1250,10 @@ final class SnowmanStage {
         standing[id] = piece
         // Rocked that far, it loses the snow off its hat.
         if abs(lean) > Self.capLosingLean { dropCap(id) }
+        // And rocked almost over, the hat itself.
+        if abs(lean) > SnowmanDressing.hatLosingLean, piece.outfit.hat != nil, isDressable(piece) {
+            sendFlying(.hat, from: id, at: SnowmanDressing.hatFlight(slidingOffAt: lean))
+        }
     }
 
     // MARK: - What a piece stands on
@@ -1159,8 +1333,10 @@ final class SnowmanStage {
     private func edge(of owner: Surface.Owner, under spot: CGPoint) -> Surface? {
         let edges = surfaces.filter { $0.owner == owner }
         if case .window = owner { return edges.first }
+        // The top of the Dock carries a little further than its own edge is known to reach
+        // (`Perching.withSolidDock`), so a spot is on it if it is on what shows of it too.
         return edges
-            .filter { spot.x >= $0.originX && spot.x <= $0.originX + $0.width }
+            .filter { (spot.x >= $0.originX && spot.x <= $0.originX + $0.width) || Perching.isExposed(spot.x, on: $0) }
             .min { abs($0.y - spot.y) < abs($1.y - spot.y) }
     }
 
@@ -1314,7 +1490,9 @@ final class SnowmanStage {
         withdraw(id)
         let start = piece.spot
         let began = CACurrentMediaTime()
-        let duration = (2 * distance / Self.fallGravity).squareRoot()
+        // A hat comes down more slowly than a snowman.
+        let gravity = isGarment(piece) ? SnowmanDressing.gravity : Self.fallGravity
+        let duration = (2 * distance / gravity).squareRoot()
 
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
             MainActor.assumeIsolated {
@@ -1331,7 +1509,7 @@ final class SnowmanStage {
                     self.standing[id] = falling
                     self.arrive(id, after: distance)
                 } else {
-                    falling.spot = CGPoint(x: start.x, y: start.y - 0.5 * Self.fallGravity * elapsed * elapsed)
+                    falling.spot = CGPoint(x: start.x, y: start.y - 0.5 * gravity * elapsed * elapsed)
                     self.place(falling)
                     self.standing[id] = falling
                 }
@@ -1345,6 +1523,10 @@ final class SnowmanStage {
     /// A snowman or a stack has come down after a fall of `distance` points.
     private func arrive(_ id: String, after distance: CGFloat) {
         guard let piece = standing[id] else { return }
+        guard !isGarment(piece) else {
+            touchDown(id, after: distance)
+            return
+        }
         let hard = distance > 60
         land(id, hard: hard)
         if distance > 12 { dropCap(id) }
@@ -1382,10 +1564,26 @@ final class SnowmanStage {
 
     // MARK: - Picking up, carrying, putting down
 
-    private func grab(_ id: String) {
+    /// - Parameter hold: Where in the piece's window the pointer took hold, when a real mouse did.
+    private func grab(_ id: String, hold: CGPoint? = nil) {
         guard var piece = standing[id] else { return }
+        guard !isGarment(piece) else {
+            grabGarment(id)
+            return
+        }
         // There is nothing of a melted snowman to take hold of.
         guard !isSlush(piece) else { return }
+        // Taken hold of by something it wears, that comes off in the hand and the snowman stays.
+        if let hold, let garment = garment(under: hold, on: piece), let loose = pluck(garment, from: id) {
+            redirect[id] = loose
+            grabGarment(loose)
+            // It was pulled at, and rocks a little.
+            if field.standers[id] != nil {
+                field.nudge(id, by: (Bool.random() ? 1 : -1) * 0.7)
+                wake()
+            }
+            return
+        }
         piece.fall?.invalidate()
         piece.fall = nil
         // Taken from where it is seen to be, and standing straight in the hand.
@@ -1584,6 +1782,546 @@ final class SnowmanStage {
         )
     }
 
+    // MARK: - What a snowman wears
+
+    private func isGarment(_ piece: Standing) -> Bool {
+        if case .garment = piece.kind { return true }
+        return false
+    }
+
+    /// The snowman a loose garment came off, if it still belongs to one.
+    private func garmentOwner(_ id: String) -> String? {
+        if case .garment(_, _, let owner)? = standing[id]?.kind { return owner }
+        return nil
+    }
+
+    /// Whether a snowman is in a state to have things put on it or taken off: standing in view,
+    /// and not melting.
+    private func isDressable(_ piece: Standing) -> Bool {
+        guard case .snowman = piece.kind, piece.parts != nil, !piece.isCovered, !piece.isCarried, !piece.isAway,
+              piece.fall == nil else { return false }
+        return piece.melt.value(at: CGFloat(CACurrentMediaTime())) <= Self.dressableMelt
+    }
+
+    /// How high the underside of the hat a snowman has on is in its picture.
+    private func hatBase(of piece: Standing) -> CGFloat {
+        Artwork.snowmanHatBase[abs(piece.outfit.hat ?? 0) % Artwork.snowmanVariants]
+    }
+
+    /// What a snowman is wearing at a spot in its window, if the pointer could take that off.
+    private func garment(under hold: CGPoint, on piece: Standing) -> SnowmanGarment? {
+        guard isDressable(piece) else { return nil }
+        let point = CGPoint(x: (hold.x - piece.room) / piece.scale, y: hold.y / piece.scale)
+        return SnowmanDressing.garment(at: point, wearing: piece.outfit, hatBase: hatBase(of: piece))
+    }
+
+    /// Makes the window for something a snowman wore, with the middle of its underside at `underside`.
+    private func makeGarment(
+        _ garment: SnowmanGarment, look: Int, owner: String?, scale: CGFloat, id: String, underside: CGPoint
+    ) -> Standing {
+        let base = Artwork.looseGarmentSize(garment)
+        let size = CGSize(width: base.width * scale, height: base.height * scale)
+        // Its window is square, and big enough for it to turn right over in.
+        let side = (hypot(size.width, size.height) + 2).rounded(.up)
+        let feet = CGPoint(x: side / 2, y: (side - size.height) / 2 + Self.garmentFoot * scale)
+        let frame = NSRect(x: underside.x - feet.x, y: underside.y - feet.y, width: side, height: side)
+        let (panel, view) = makePanel(frame: frame, id: id) {
+            switch garment {
+            case .hat: return L10n.text("garment.remove.hat", "Remove Hat")
+            case .scarf: return L10n.text("garment.remove.scarf", "Remove Scarf")
+            case .nose: return L10n.text("garment.remove.nose", "Remove Carrot")
+            case .leftArm, .rightArm: return L10n.text("garment.remove.arm", "Remove Stick")
+            }
+        }
+        // It turns about its middle as it flies.
+        let rocker = CALayer()
+        rocker.actions = CALayer.noImplicitAnimations
+        rocker.frame = CGRect(x: 0, y: 0, width: side, height: side)
+        let figure = CALayer()
+        figure.actions = CALayer.noImplicitAnimations
+        figure.contents = Artwork.looseGarment(garment, look: look)
+        figure.frame = CGRect(
+            x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height
+        )
+        rocker.addSublayer(figure)
+        view.layer?.addSublayer(rocker)
+        if isVisible { panel.orderFrontRegardless() }
+        return Standing(
+            panel: panel, sizer: nil, rocker: rocker, figure: figure, kind: .garment(garment, look: look, owner: owner),
+            feet: feet, spot: underside, scale: scale
+        )
+    }
+
+    /// Takes something off a snowman and makes a loose thing of it, where it was being worn.
+    /// - Parameter makingRoom: False when several come off at once, and the oldest are not to be
+    ///   sent home one by one to make way.
+    /// - Returns: The name of the loose thing, or nil if the snowman was not wearing one.
+    @discardableResult
+    private func pluck(_ garment: SnowmanGarment, from id: String, makingRoom: Bool = true) -> String? {
+        guard standing[id]?.outfit.wears(garment) == true else { return nil }
+        // The snow on a hat comes off as the hat does.
+        if garment == .hat { dropCap(id) }
+        guard var piece = standing[id], piece.parts != nil else { return nil }
+        let now = CACurrentMediaTime()
+        let place = SnowmanDressing.place(of: garment, hatBase: hatBase(of: piece))
+        guard let look = piece.outfit.remove(garment) else { return nil }
+        if garment == .hat { piece.cap.set(0, at: CGFloat(now)) }
+        showOutfit(&piece)
+        standing[id] = piece
+        showCap(piece, at: now)
+
+        if makingRoom { makeRoomForGarment() }
+        let feet = shownSpot(of: piece)
+        let name = "garment-" + UUID().uuidString
+        standing[name] = makeGarment(
+            garment, look: look, owner: id, scale: piece.scale, id: name,
+            underside: CGPoint(
+                x: feet.x + (place.x - Self.snowmanFeet.x) * piece.scale,
+                y: feet.y + (place.y - Self.snowmanFeet.y) * piece.scale
+            )
+        )
+        looseGarments.append(name)
+        touched[name] = now
+        return name
+    }
+
+    /// One more thing is about to lie about. If that is one too many, the oldest goes home.
+    private func makeRoomForGarment() {
+        guard looseGarments.count >= Self.garmentLimit,
+              let oldest = looseGarments.first(where: { standing[$0]?.isCarried == false }) else { return }
+        sendHome(oldest)
+    }
+
+    /// Writes down what a snowman wears. What it had on that is only lying about still counts as
+    /// its own, so that nothing is lost if the app is closed while a hat is on the ground.
+    private func saveOutfit(_ id: String) {
+        guard let piece = standing[id], piece.parts != nil,
+              let index = settings.snowmen.firstIndex(where: { $0.id == id }) else { return }
+        var outfit = piece.outfit
+        for name in looseGarments {
+            guard case .garment(let garment, let look, let owner)? = standing[name]?.kind, owner == id else { continue }
+            outfit.wear(garment, look: look)
+        }
+        var all = settings.snowmen
+        // Nothing is written for one that wears just what it was made with.
+        let wanted: SnowmanOutfit? = outfit == .complete(variant: all[index].variant) ? nil : outfit
+        guard all[index].outfit != wanted else { return }
+        all[index].outfit = wanted
+        settings.snowmen = all
+    }
+
+    /// The things lying about that came off this snowman belong to nobody now: it is gone.
+    private func disown(_ owner: String) {
+        for name in looseGarments {
+            guard var piece = standing[name], case .garment(let garment, let look, let was) = piece.kind,
+                  was == owner else { continue }
+            piece.kind = .garment(garment, look: look, owner: nil)
+            standing[name] = piece
+            strays.remove(name)
+            lookBack(on: name)
+        }
+    }
+
+    // MARK: Taking hold of one, carrying it, letting go
+
+    private func grabGarment(_ id: String) {
+        guard var piece = standing[id] else { return }
+        piece.fall?.invalidate()
+        piece.fall = nil
+        piece.spot = shownSpot(of: piece)
+        piece.drawn = .zero
+        piece.isCarried = true
+        piece.isCovered = false
+        piece.perch = nil
+        standing[id] = piece
+        piece.rocker.removeAnimation(forKey: "turning")
+        show(id)
+        // In a hand, it is the hand's business where it ends up.
+        strays.remove(id)
+        touched[id] = CACurrentMediaTime()
+        carrySamples.removeAll()
+    }
+
+    /// The mouse moved while holding whatever was taken hold of in piece `id`'s window.
+    private func carryHeld(_ id: String, pointer: CGPoint, origin: CGPoint) {
+        if let loose = redirect[id] {
+            // What came off in the hand is held by its middle.
+            carryGarment(loose, pointer: pointer, origin: nil)
+        } else if let piece = standing[id], isGarment(piece) {
+            carryGarment(id, pointer: pointer, origin: origin)
+        } else {
+            carry(id, pointer: pointer, origin: origin)
+        }
+    }
+
+    /// - Parameter origin: Where the corner of its window goes, for one held where it was taken
+    ///   hold of. Nil holds it by its middle.
+    private func carryGarment(_ id: String, pointer: CGPoint, origin: CGPoint?) {
+        guard var piece = standing[id], piece.isCarried else { return }
+        carrySamples.append((CACurrentMediaTime(), pointer))
+        if carrySamples.count > 12 { carrySamples.removeFirst(carrySamples.count - 12) }
+        if let origin {
+            piece.spot = CGPoint(x: origin.x + piece.feet.x, y: origin.y + piece.feet.y)
+        } else {
+            piece.spot = CGPoint(x: pointer.x, y: pointer.y - piece.panel.frame.height / 2 + piece.feet.y)
+        }
+        place(piece)
+        standing[id] = piece
+    }
+
+    /// The mouse button came up on whatever was taken hold of in piece `id`'s window.
+    private func dropHeld(_ id: String, pointer: CGPoint?) {
+        if let loose = redirect.removeValue(forKey: id) {
+            dropGarment(loose, pointer: pointer)
+        } else if let piece = standing[id], isGarment(piece) {
+            dropGarment(id, pointer: pointer)
+        } else {
+            drop(id, pointer: pointer)
+        }
+    }
+
+    /// A garment was let go. Over a snowman that has none it goes on; let go mid-swing it is
+    /// tossed; anywhere else it drops to whatever is under it.
+    private func dropGarment(_ id: String, pointer: CGPoint?) {
+        guard var piece = standing[id], case .garment(let garment, let look, let owner) = piece.kind,
+              piece.isCarried else { return }
+        piece.isCarried = false
+        standing[id] = piece
+        let now = CACurrentMediaTime()
+        touched[id] = now
+        if let pointer { carrySamples.append((now, pointer)) }
+        let velocity = ThrownSnowball.releaseVelocity(from: carrySamples)
+        carrySamples.removeAll()
+
+        let middle = CGPoint(x: piece.spot.x, y: piece.spot.y - piece.feet.y + piece.panel.frame.height / 2)
+        if let (wearer, place) = wearer(for: garment, at: middle) {
+            looseGarments.removeAll { $0 == id }
+            discard(id)
+            wear(place, look: look, on: wearer)
+            // The one it came off is not waiting for it any more.
+            if let owner, owner != wearer { saveOutfit(owner) }
+            return
+        }
+        let pace = hypot(velocity.dx, velocity.dy)
+        if pace >= Self.tossingSpeed {
+            let scale = min(Self.fastestToss / pace, 1)
+            toss(id, velocity: CGVector(dx: velocity.dx * scale, dy: velocity.dy * scale))
+        } else {
+            settle(id)
+            // Set down right on something, it has not fallen and there is no landing to wait for.
+            if standing[id]?.fall == nil { lookBack(on: id) }
+        }
+    }
+
+    /// The snowman a garment let go at `point` goes on: one it is over that has none, the nearest
+    /// if there are two. And which of its places it takes there.
+    private func wearer(for garment: SnowmanGarment, at point: CGPoint) -> (id: String, place: SnowmanGarment)? {
+        var best: (id: String, place: SnowmanGarment, distance: CGFloat)?
+        for saved in settings.snowmen {
+            guard let piece = standing[saved.id], isDressable(piece) else { continue }
+            let feet = shownSpot(of: piece)
+            let across = (point.x - feet.x) / piece.scale
+            let up = (point.y - feet.y) / piece.scale
+            // Anywhere over the snowman will do: it knows where a hat goes.
+            guard abs(across) <= 46, up >= -10, up <= 122,
+                  let place = piece.outfit.place(for: garment, onTheRight: across > 0) else { continue }
+            if best == nil || abs(across) < (best?.distance ?? 0) { best = (saved.id, place, abs(across)) }
+        }
+        return best.map { ($0.id, $0.place) }
+    }
+
+    /// The layer a snowman wears a garment as.
+    private func layer(of garment: SnowmanGarment, on piece: Standing) -> CALayer? {
+        switch garment {
+        case .hat: return piece.parts?.hat
+        case .scarf: return piece.parts?.scarf
+        case .nose: return piece.parts?.nose
+        case .leftArm: return piece.parts?.leftArm
+        case .rightArm: return piece.arm
+        }
+    }
+
+    /// Puts a garment on a snowman that has none.
+    private func wear(_ garment: SnowmanGarment, look: Int, on id: String) {
+        guard var piece = standing[id], piece.parts != nil, piece.outfit.wear(garment, look: look) else { return }
+        let now = CACurrentMediaTime()
+        showOutfit(&piece)
+        if garment == .hat {
+            // Snow starts to gather on it from nothing.
+            piece.cap.set(0, at: CGFloat(now))
+            growCap(&piece, at: CGFloat(now), after: 0.6)
+        }
+        standing[id] = piece
+        showThaw(piece, at: now)
+        // It is pressed on, and the snowman takes it with a little start.
+        if let layer = layer(of: garment, on: piece) {
+            let press = CAKeyframeAnimation(keyPath: "transform.scale")
+            press.values = [1.4, 0.9, 1.04, 1]
+            press.keyTimes = [0, 0.55, 0.8, 1]
+            press.duration = 0.3
+            press.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            layer.add(press, forKey: "put-on")
+        }
+        land(id, hard: false)
+        if garment == .rightArm { wave(id) }
+        touched[id] = now
+        saveOutfit(id)
+    }
+
+    // MARK: In the air, and where it comes down
+
+    /// Lets a garment go into the air from where it is: tossed by a hand, knocked off a head, or
+    /// taken by the wind. It turns over as it goes, and comes down on whatever is under it.
+    private func toss(_ id: String, velocity: CGVector) {
+        guard var piece = standing[id] else { return }
+        piece.fall?.invalidate()
+        piece.spot = shownSpot(of: piece)
+        piece.drawn = .zero
+        piece.perch = nil
+        piece.isCovered = false
+        piece.isCarried = false
+        piece.flownFor = 0
+        let start = piece.spot
+        let began = CACurrentMediaTime()
+        // It does not leave the screens: at the side of the last one it drops straight down.
+        let screens = NSScreen.screens.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+        let half = piece.panel.frame.width / 2
+        let sides = screens.isNull || screens.width <= half * 2
+            ? start.x...start.x : (screens.minX + half)...(screens.maxX - half)
+        // Under everything is the bottom of the lowest screen. Let go in front of the Dock, where
+        // no edge is under it, a garment comes to lie there.
+        let bottom = screens.isNull ? start.y - 2000 : screens.minY
+
+        if abs(velocity.dx) > 30 {
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            // Thrown towards +x it turns clockwise.
+            turn.byValue = (velocity.dx > 0 ? -2 : 2) * CGFloat.pi
+            turn.duration = Double(max(0.45, 1.5 - abs(velocity.dx) / 300))
+            turn.repeatCount = .infinity
+            piece.rocker.add(turn, forKey: "turning")
+        }
+
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self, var flying = self.standing[id] else {
+                    timer.invalidate()
+                    return
+                }
+                let elapsed = CGFloat(CACurrentMediaTime() - began)
+                let before = SnowmanDressing.flight(from: start, at: velocity, after: flying.flownFor, sides: sides)
+                let point = SnowmanDressing.flight(from: start, at: velocity, after: elapsed, sides: sides)
+                // On its way down, the first thing under it that it reaches holds it.
+                if point.y < before.y,
+                   let surface = Perching.landing(below: CGPoint(x: point.x, y: before.y), in: self.surfaces, reach: 0),
+                   surface.y >= point.y {
+                    timer.invalidate()
+                    flying.spot = CGPoint(x: point.x, y: surface.y)
+                    flying.fall = nil
+                    flying.perch = surface.owner
+                    flying.perchOrigin = CGPoint(x: surface.originX, y: surface.y)
+                    flying.perchWidth = surface.width
+                    flying.drawn = self.drawOffset(for: surface.owner)
+                    self.place(flying)
+                    self.standing[id] = flying
+                    // How far it fell, as far as the landing is concerned: from the top of its flight.
+                    let top = start.y + max(velocity.dy, 0) * max(velocity.dy, 0) / (2 * SnowmanDressing.gravity)
+                    self.touchDown(id, after: max(top - surface.y, 0))
+                    return
+                }
+                guard point.y > bottom else {
+                    timer.invalidate()
+                    flying.spot = CGPoint(x: point.x, y: bottom)
+                    flying.fall = nil
+                    self.place(flying)
+                    self.standing[id] = flying
+                    self.touchDown(id, after: 0)
+                    return
+                }
+                flying.spot = point
+                flying.flownFor = elapsed
+                self.place(flying)
+                self.standing[id] = flying
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        piece.fall = timer
+        standing[id] = piece
+        place(piece)
+        show(id)
+    }
+
+    /// A garment has come down on something after falling `distance` points.
+    private func touchDown(_ id: String, after distance: CGFloat) {
+        guard let piece = standing[id] else { return }
+        piece.rocker.removeAnimation(forKey: "turning")
+        land(id, hard: false)
+        if let owner = piece.perch, distance > 30 {
+            // It is light, and stirs the snow only a little.
+            let reach = max(piece.figure.frame.width * 0.4, 6)
+            onKick?(Kick(
+                owner: owner, stretch: (piece.spot.x - reach)...(piece.spot.x + reach), point: piece.spot,
+                share: min(distance / 1600, 0.15), speed: min(30 + distance * 0.2, 90)
+            ))
+        }
+        touched[id] = CACurrentMediaTime()
+        lookBack(on: id)
+        // Whatever it came down on may have moved while it was in the air.
+        follow()
+    }
+
+    /// Sees to it that a garment does not lie about for ever: what a blow or the wind took goes
+    /// back to its snowman by and by, and what belongs to no snowman fades away. What a hand put
+    /// down stays where it was put.
+    private func lookBack(on id: String, after wait: TimeInterval? = nil) {
+        guard case .garment(_, _, let owner)? = standing[id]?.kind else { return }
+        let patience: TimeInterval
+        if let wait {
+            patience = wait
+        } else if owner == nil {
+            patience = debugPatience ?? Self.ownerlessTime
+        } else if strays.contains(id) {
+            patience = debugPatience ?? Self.strayTime
+        } else {
+            return
+        }
+        let stamp = touched[id]
+        DispatchQueue.main.asyncAfter(deadline: .now() + patience) { [weak self] in
+            // Touched since, it is somebody's business again, and this look is out of date.
+            guard let self, self.standing[id] != nil, self.touched[id] == stamp else { return }
+            self.sendHome(id)
+        }
+    }
+
+    /// Puts a garment that is lying about back on the snowman it came off, if that one is still
+    /// there and has none. Otherwise it fades away.
+    private func sendHome(_ id: String) {
+        guard let piece = standing[id], case .garment(let garment, let look, let owner) = piece.kind,
+              !piece.isCarried else { return }
+        if let owner, let home = standing[owner], home.parts != nil, !home.outfit.wears(garment) {
+            guard isDressable(home) else {
+                // Not just now: it is melting, or out of sight, or in a hand. Later.
+                lookBack(on: id, after: 60)
+                return
+            }
+            piece.fall?.invalidate()
+            looseGarments.removeAll { $0 == id }
+            discard(id)
+            wear(garment, look: look, on: owner)
+            return
+        }
+        melt(id)
+    }
+
+    // MARK: What takes one off
+
+    /// Takes a garment off a snowman and sends it flying.
+    private func sendFlying(_ garment: SnowmanGarment, from id: String, at velocity: CGVector) {
+        guard let loose = pluck(garment, from: id) else { return }
+        strays.insert(loose)
+        toss(loose, velocity: velocity)
+    }
+
+    /// A blow on the head knocks a snowman's hat off, and a hard enough one anywhere jolts it off.
+    /// - Parameter point: Where the middle of what hit it was, in the field's coordinates.
+    private func knockHat(off id: String, at point: CGPoint, velocity: CGVector, speed: CGFloat) {
+        guard let piece = standing[id], piece.outfit.hat != nil, isDressable(piece) else { return }
+        let place = CGPoint(
+            x: (point.x - piece.spot.x) / piece.scale + Self.snowmanFeet.x,
+            y: (point.y - piece.spot.y) / piece.scale + Self.snowmanFeet.y
+        )
+        guard SnowmanDressing.knocksHatOff(at: place, radius: 12 / piece.scale, speed: speed) else { return }
+        sendFlying(.hat, from: id, at: SnowmanDressing.hatFlight(knockedBy: velocity))
+    }
+
+    /// A squall is at its height, blowing at `wind` points a second, towards +x when that is
+    /// positive. Now and then it takes a hat with it.
+    /// - Parameters:
+    ///   - frame: The screen it is blowing on, in AppKit screen coordinates. Nil for all of them.
+    ///   - certain: Developer aid: every hat goes.
+    func squall(blowing wind: CGFloat, on frame: CGRect?, certain: Bool = false) {
+        guard isVisible, wind != 0 else { return }
+        for saved in settings.snowmen {
+            guard let piece = standing[saved.id], piece.outfit.hat != nil, isDressable(piece),
+                  frame?.insetBy(dx: -2, dy: -2).contains(shownSpot(of: piece)) ?? true else { continue }
+            guard certain || SnowmanDressing.squallTakesHat(strength: 1, roll: .random(in: 0..<1)) else { continue }
+            sendFlying(.hat, from: saved.id, at: SnowmanDressing.hatFlight(blownBy: wind))
+        }
+    }
+
+    /// A snowman has gone over: what it wore lands round about, and belongs to nobody now.
+    private func scatterOutfit(of id: String) {
+        if let piece = standing[id], piece.parts != nil, !piece.isCovered, !piece.isAway, !isSlush(piece) {
+            for garment in piece.outfit.worn {
+                guard let loose = pluck(garment, from: id, makingRoom: false) else { continue }
+                toss(loose, velocity: CGVector(dx: .random(in: -170...170), dy: .random(in: 90...240)))
+            }
+        }
+        disown(id)
+    }
+
+    // MARK: Dressing them again
+
+    /// Whether any snowman is missing something, or anything a snowman wore is lying about.
+    var canDress: Bool {
+        guard isVisible else { return false }
+        return !looseGarments.isEmpty || settings.snowmen.contains { standing[$0.id]?.outfit.isComplete == false }
+    }
+
+    /// Gives every snowman back whatever it is missing, and tidies away what is lying about.
+    func dressAll() {
+        for saved in settings.snowmen { dress(saved.id) }
+        // What is left belonged to snowmen that are gone, or was one too many.
+        for name in looseGarments where standing[name]?.isCarried == false { melt(name) }
+    }
+
+    /// Gives a snowman back whatever it is missing: its own things if they are lying about, and
+    /// new ones like those it was made with if they are gone.
+    private func dress(_ id: String) {
+        guard var piece = standing[id], piece.parts != nil else { return }
+        // Its own things come in off the ground.
+        var outfit = piece.outfit
+        for name in looseGarments {
+            guard let loose = standing[name], !loose.isCarried,
+                  case .garment(let garment, let look, let owner) = loose.kind, owner == id else { continue }
+            outfit.wear(garment, look: look)
+            loose.fall?.invalidate()
+            discard(name)
+        }
+        looseGarments.removeAll { standing[$0] == nil }
+        // And whatever is still missing is made new.
+        let variant = settings.snowmen.first { $0.id == id }?.variant ?? 0
+        for garment in SnowmanGarment.allCases where !outfit.wears(garment) {
+            outfit.wear(garment, look: variant)
+        }
+        guard outfit != piece.outfit else {
+            saveOutfit(id)
+            return
+        }
+        let now = CACurrentMediaTime()
+        let gotHat = piece.outfit.hat == nil
+        let gotArm = !piece.outfit.rightArm
+        piece.outfit = outfit
+        showOutfit(&piece)
+        if gotHat {
+            piece.cap.set(0, at: CGFloat(now))
+            growCap(&piece, at: CGFloat(now), after: 0.6)
+        }
+        standing[id] = piece
+        showThaw(piece, at: now)
+        if !isSlush(piece) {
+            land(id, hard: false)
+            if gotArm { wave(id) }
+        }
+        touched[id] = now
+        saveOutfit(id)
+    }
+
+    /// What the menu of a piece offers besides removing it.
+    private func menuExtras(for id: String) -> [(title: String, action: () -> Void)] {
+        guard let piece = standing[id], case .snowman = piece.kind, !piece.outfit.isComplete else { return [] }
+        return [(L10n.text("snowman.dress", "Dress Snowman"), { [weak self] in self?.dress(id) })]
+    }
+
     // MARK: - Waving
 
     private static func waveAnimation() -> CAKeyframeAnimation {
@@ -1607,6 +2345,8 @@ final class SnowmanStage {
         wave(id)
         hop(piece)
         touched[id] = CACurrentMediaTime()
+        // A hat that is only prodded is still waiting to go home.
+        lookBack(on: id)
         if field.standers[id] != nil {
             field.nudge(id, by: (Bool.random() ? 1 : -1) * 1.6)
             wake()
@@ -1634,8 +2374,8 @@ final class SnowmanStage {
 
     /// Starts, stops or re-paces the watching of the pointer.
     private func updateSweeping() {
-        // There is no rolling snowballs out of snow that is melting.
-        let wanted = isVisible && sweepsSnow && thawTime == nil
+        // There is no rolling snowballs out of snow that is melting, though a finger still marks it.
+        let wanted = isVisible && (rollsSnow || drawsInSnow)
             ? (pushing == nil ? Self.idleSweepRate : Self.pushingSweepRate) : 0
         guard wanted != sweepRate else { return }
         sweepRate = wanted
@@ -1660,10 +2400,16 @@ final class SnowmanStage {
         sweepTimer = timer
     }
 
-    /// One look at the pointer: push the ball it is against, or gather a new one from the snow it is in.
+    /// Whether the pointer rolls snow up into balls just now.
+    private var rollsSnow: Bool { sweepsSnow && thawTime == nil }
+
+    /// One look at the pointer: push the ball it is against, or gather a new one from the snow it
+    /// is in, or leave its mark there.
     private func sweepStep(pointer: CGPoint, time: CFTimeInterval, buttonDown: Bool) {
         defer { updateSweeping() }
-        let previous = watch.position ?? pointer
+        // After a gap in the looking, it is not known how the pointer got to where it is.
+        let previous = time - lastSweepLook <= 0.3 ? (watch.position ?? pointer) : pointer
+        lastSweepLook = time
         watch.update(position: pointer, at: CGFloat(time))
         meltForgotten(at: time)
         // With a button down the user is dragging something, perhaps a snowball; that is handled elsewhere.
@@ -1675,7 +2421,7 @@ final class SnowmanStage {
         let velocity = watch.velocity
 
         // A ball the pointer is already pushing, or has just run into.
-        let against = pushing ?? singleBalls().first { id in
+        let against = !rollsSnow ? nil : pushing ?? singleBalls().first { id in
             guard let ball = standing[id], !ball.isCarried, !ball.isCovered, let body = field.balls[id],
                   body.owner != nil else { return false }
             let foot = shownSpot(of: ball)
@@ -1690,8 +2436,14 @@ final class SnowmanStage {
         }
         pushing = nil
 
-        // Otherwise, sweeping through settled snow gathers it into a new ball.
-        guard abs(velocity.dx) >= SnowSweep.sweepingSpeed, let (edge, depth) = snowEdge(under: pointer) else {
+        // Going gently, the pointer leaves its mark in the snow, as a finger drawn through it does.
+        let sweeping = rollsSnow && abs(velocity.dx) >= SnowSweep.sweepingSpeed
+        if drawsInSnow, !sweeping, hypot(pointer.x - previous.x, pointer.y - previous.y) >= 0.5 {
+            onPress?(previous, pointer)
+        }
+
+        // Swept through briskly, settled snow is gathered into a new ball.
+        guard sweeping, let (edge, depth) = snowEdge(under: pointer) else {
             sweepStart = nil
             return
         }
@@ -1812,6 +2564,16 @@ final class SnowmanStage {
     private func melt(_ id: String) {
         guard let piece = standing[id] else { return }
         looseOrder.removeAll { $0 == id }
+        if looseGarments.contains(id) {
+            let owner = garmentOwner(id)
+            looseGarments.removeAll { $0 == id }
+            strays.remove(id)
+            // Its snowman is no longer waiting for it.
+            if let owner { saveOutfit(owner) }
+        }
+        // It fades where it is, whatever it was in the middle of.
+        piece.fall?.invalidate()
+        piece.rocker.removeAnimation(forKey: "turning")
         withdraw(id)
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 1
@@ -1983,6 +2745,11 @@ final class SnowmanStage {
     /// Has snow gather on a snowman's hat for as long as it is snowing, and no more while it is not.
     private func growCap(_ piece: inout Standing, at time: CGFloat, after delay: CGFloat = 0) {
         guard piece.parts != nil, thawTime == nil else { return }
+        // With no hat on there is nothing for it to settle on.
+        guard piece.outfit.hat != nil else {
+            piece.cap.set(0, at: time)
+            return
+        }
         if let full = SnowCap.fullTime(atIntensity: snowfall, base: SnowCap.snowmanTime) {
             piece.cap.head(to: 1, fullTime: full, at: time + delay)
         } else {
@@ -2192,6 +2959,55 @@ final class SnowmanStage {
         ))
     }
 
+    /// Draws the snowmen, snowballs and loose garments on one screen as they look at this moment.
+    /// - Parameters:
+    ///   - context: In points, with its origin at the bottom-left corner of that screen.
+    ///   - screenFrame: The screen, in AppKit screen coordinates.
+    func draw(in context: CGContext, screenFrame: CGRect) {
+        guard isVisible else { return }
+        CATransaction.flush()
+        for id in standing.keys.sorted() {
+            guard let piece = standing[id], piece.panel.isVisible, piece.panel.frame.intersects(screenFrame),
+                  let layer = piece.panel.contentView?.layer else { continue }
+            context.saveGState()
+            context.translateBy(x: piece.panel.frame.minX - screenFrame.minX, y: piece.panel.frame.minY - screenFrame.minY)
+            for child in layer.sublayers ?? [] { LayerPainter.draw(child, in: context) }
+            context.restoreGState()
+        }
+    }
+
+    /// Developer aid: draws the pointer gently from one spot to another, no button down, and
+    /// says how deep the snow was along the way before and after.
+    func debugDraw(from: CGPoint, to: CGPoint) {
+        guard isVisible, drawsInSnow else { return }
+        func depths() -> String {
+            stride(from: -0.125, through: 1.126, by: 0.125).map { along -> String in
+                let x = from.x + (to.x - from.x) * CGFloat(along)
+                let edge = surfaces.first { Perching.isExposed(x, on: $0) && abs($0.y - min(from.y, to.y)) < 40 }
+                let depth = edge.map { onSnowDepth?($0.owner, CGPoint(x: x, y: $0.y)) ?? 0 } ?? -1
+                return String(format: "%.1f", Double(depth))
+            }.joined(separator: " ")
+        }
+        let before = depths()
+        // Slower than a sweep: forty points a second. It starts from where it is put, not from
+        // wherever the real pointer was.
+        lastSweepLook = 0
+        defer { lastSweepLook = 0 }
+        let steps = max(2, Int(hypot(to.x - from.x, to.y - from.y) / 2))
+        var time = CACurrentMediaTime()
+        for step in 0...steps {
+            let along = CGFloat(step) / CGFloat(steps)
+            sweepStep(
+                pointer: CGPoint(x: from.x + (to.x - from.x) * along, y: from.y + (to.y - from.y) * along),
+                time: time, buttonDown: false
+            )
+            time += 1.0 / 20.0
+        }
+        FileHandle.standardError.write(Data(
+            "draw \(Int(from.x))x\(Int(from.y))→\(Int(to.x))x\(Int(to.y)): snow depth before \(before); after \(depths()); balls now \(singleBalls().count)\n".utf8
+        ))
+    }
+
     /// Developer aid: throws the newest single snowball at `velocity`, as letting go mid-swing would.
     func debugThrowNewest(velocity: CGVector) {
         guard let id = singleBalls().last else { return }
@@ -2231,11 +3047,92 @@ final class SnowmanStage {
         if isLying { enroll(id) } else { launch(id, velocity: .zero, fragile: false) }
     }
 
+    /// Developer aid: takes a garment off a snowman as the mouse would, by taking hold of the
+    /// snowman where the garment is, and then either lets it go with a still hand a little to
+    /// one side, or tosses it.
+    /// - Parameters:
+    ///   - index: Which snowman, counted from 0 in the order they were made.
+    ///   - velocity: What to toss it at. Nil lets it drop.
+    /// - Returns: What happened, to print.
+    func debugPluck(_ garment: SnowmanGarment, from index: Int, tossedAt velocity: CGVector?) -> String {
+        guard settings.snowmen.indices.contains(index) else { return "no such snowman" }
+        let id = settings.snowmen[index].id
+        guard let piece = standing[id] else { return "that snowman is not on screen" }
+        let handle = SnowmanDressing.handle(of: garment, hatBase: hatBase(of: piece))
+        let hold = CGPoint(x: handle.x * piece.scale + piece.room, y: handle.y * piece.scale)
+        grab(id, hold: hold)
+        guard let loose = redirect[id] else {
+            // The whole snowman came up in the hand: put it back where it was.
+            drop(id)
+            return "there was no \(garment.rawValue) to take hold of; the snowman itself was picked up and put back"
+        }
+        // Carried well clear of the snowman: let go over it, the garment would go straight back on.
+        let corner = piece.panel.frame.origin
+        let pointer = CGPoint(x: corner.x + hold.x + 130 * piece.scale, y: corner.y + hold.y + 18)
+        carryHeld(id, pointer: pointer, origin: .zero)
+        if let velocity {
+            redirect[id] = nil
+            standing[loose]?.isCarried = false
+            toss(loose, velocity: velocity)
+            return "took the \(garment.rawValue) off and tossed it"
+        }
+        carrySamples.removeAll()
+        dropHeld(id, pointer: nil)
+        return "took the \(garment.rawValue) off and let it go"
+    }
+
+    /// Developer aid: carries the newest loose garment over a snowman and lets go, as the mouse would.
+    func debugWearNewest(on index: Int) -> String {
+        guard let loose = looseGarments.last, let garment = standing[loose] else { return "nothing is lying about" }
+        guard settings.snowmen.indices.contains(index), let piece = standing[settings.snowmen[index].id] else {
+            return "no such snowman"
+        }
+        grab(loose)
+        let feet = shownSpot(of: piece)
+        let pointer = CGPoint(x: feet.x + 4 * piece.scale, y: feet.y + 70 * piece.scale)
+        carryHeld(loose, pointer: pointer, origin: CGPoint(
+            x: pointer.x - garment.panel.frame.width / 2, y: pointer.y - garment.panel.frame.height / 2
+        ))
+        carrySamples.removeAll()
+        dropHeld(loose, pointer: nil)
+        return standing[loose] == nil ? "it went on" : "it did not go on, and dropped"
+    }
+
+    /// Developer aid: throws away the newest thing lying about, as "Remove" in its menu would.
+    func debugRemoveNewestGarment() -> String {
+        guard let loose = looseGarments.last else { return "nothing is lying about" }
+        remove(loose)
+        return "thrown away"
+    }
+
+    /// Developer aid: what is written down about each snowman's clothes.
+    func debugSavedOutfits() -> [String] {
+        settings.snowmen.map { saved in
+            "saved \(saved.id.prefix(6)): " + (saved.outfit.map { outfit in
+                "hat \(outfit.hat.map(String.init) ?? "none") scarf \(outfit.scarf.map(String.init) ?? "none")"
+                    + " nose \(outfit.nose) arms \(outfit.leftArm)/\(outfit.rightArm)"
+            } ?? "everything it was made with")
+        }
+    }
+
+    /// Developer aid: one of the weather's snowballs arrives on a snowman's head at `speed`.
+    func debugHeadShot(at index: Int, speed: CGFloat) -> String {
+        guard settings.snowmen.indices.contains(index), let piece = standing[settings.snowmen[index].id] else {
+            return "no such snowman"
+        }
+        let feet = shownSpot(of: piece)
+        strike(
+            at: CGPoint(x: feet.x - 6 * piece.scale, y: feet.y + 82 * piece.scale), radius: 13,
+            velocity: CGVector(dx: speed, dy: -speed * 0.15)
+        )
+        return "a snowball at \(Int(speed)) on the head"
+    }
+
     /// Developer aid: a picture of each piece as its window draws it. These are a handful of layers
     /// each, so drawing them directly is quick; it is the weather overlay that must never be drawn this way.
     func debugPictures() -> [(name: String, image: CGImage)] {
         var pictures: [(String, CGImage)] = []
-        let ids = settings.snowmen.map(\.id) + looseOrder
+        let ids = settings.snowmen.map(\.id) + looseOrder + looseGarments
         for (index, id) in ids.enumerated() {
             guard let piece = standing[id], let layer = piece.panel.contentView?.layer else { continue }
             let size = piece.panel.frame.size
@@ -2249,7 +3146,7 @@ final class SnowmanStage {
             context.scaleBy(x: scale, y: scale)
             // As it looks at this moment, part of the way through whatever change it is making.
             (layer.presentation() ?? layer).render(in: context)
-            let kind = looseOrder.contains(id) ? "snowballs" : "snowman"
+            let kind = looseOrder.contains(id) ? "snowballs" : (looseGarments.contains(id) ? "garment" : "snowman")
             if let image = context.makeImage() { pictures.append(("piece\(index)-\(kind)", image)) }
         }
         return pictures
@@ -2360,6 +3257,16 @@ final class SnowmanStage {
                 let cap = piece.cap.value(at: time)
                 if cap > 0.005 { doing += String(format: " cap %.0f%%", Double(cap * 100)) }
                 if piece.isAway { doing += " (put away)" }
+                if !piece.outfit.isComplete {
+                    let worn = piece.outfit.worn.map { garment -> String in
+                        switch garment {
+                        case .hat: return "hat\(piece.outfit.hat ?? 0)"
+                        case .scarf: return "scarf\(piece.outfit.scarf ?? 0)"
+                        default: return garment.rawValue
+                        }
+                    }
+                    doing += " wearing only [" + worn.joined(separator: " ") + "]"
+                }
             }
             return "\(name): feet at \(Int(feet.x.rounded())),\(Int(feet.y.rounded())) on \(perch)" + doing + drawn
                 + (piece.isCovered ? " (covered)" : "") + (piece.fall != nil ? " (falling)" : "")
@@ -2376,11 +3283,19 @@ final class SnowmanStage {
             }
             return line("snowballs \(sizes)", id)
         }
+        let garments = looseGarments.map { id -> String in
+            var name = "garment ?"
+            if case .garment(let garment, let look, let owner)? = standing[id]?.kind {
+                name = "garment \(garment.rawValue) look \(look) of " + (owner.map { "snowman \($0.prefix(6))" } ?? "nobody")
+                    + (strays.contains(id) ? " (a stray)" : "")
+            }
+            return line(name, id)
+        }
         var weather = thawTime.map { String(format: ", thawing over %.0fs", Double($0)) } ?? ""
         if thawTime != nil { weather += dryTime.map { String(format: ", puddles dry in %.0fs", Double($0)) } ?? ", puddles stay" }
         if snowfall > 0 { weather += String(format: ", snowing at %.2f", Double(snowfall)) }
         if thawTimer != nil { weather += ", thaw looked in on" }
-        return snowmen + balls + ["field: \(field.balls.count) snowballs, \(field.standers.count) standing, "
+        return snowmen + balls + garments + ["field: \(field.balls.count) snowballs, \(field.standers.count) standing, "
             + (field.isBusy ? "busy" : "at rest") + (physicsTimer == nil ? "" : ", clock running") + weather]
     }
 }

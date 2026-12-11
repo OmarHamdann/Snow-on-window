@@ -39,12 +39,20 @@ final class OverlayWindowController {
     private var dock: DockGeometry?
     private var ploughsAutomatically = true
     private var options = EffectOptions()
+    private var sideOptions = SideOptions()
     /// Called when a snowman has been built on this screen, with where its feet are in AppKit
     /// screen coordinates and which hat and scarf it wears.
     var onSnowmanBuilt: ((CGPoint, Int) -> Void)?
     /// Called when a thrown snowball arrives on this screen, with where in AppKit screen
     /// coordinates, how fast it was going (y pointing up) and how big it was.
     var onSnowballStrike: ((CGPoint, CGVector, CGFloat) -> Void)?
+    /// Called as a squall in the snow reaches its height on this screen, with how hard it is
+    /// blowing (towards +x when positive) and the screen's frame in AppKit screen coordinates.
+    var onSquall: ((CGFloat, CGRect) -> Void)?
+    /// Called when lightning strikes on this screen.
+    var onLightning: (() -> Void)?
+    /// Called when something on this screen makes a noise.
+    var onCue: ((SoundCue) -> Void)?
     /// Called in every frame while a window is being moved, with where the left end of its top
     /// edge is at that instant in AppKit screen coordinates, and with `nil` once it has stopped.
     var onFollow: ((Surface.Owner, CGPoint?) -> Void)?
@@ -52,10 +60,10 @@ final class OverlayWindowController {
     private(set) var displaySurfaces: [Surface] = []
     /// Developer aid: stands in for the real pointer, in scene coordinates.
     var debugPointer: CGPoint?
-    private var sleigh: CALayer?
-    private var sleighTimer: Timer?
+    /// Everything on this screen that is not the weather itself, and takes no clicks either.
+    let sideshow: Sideshow
     private var effect: EffectEngine
-    private var kind: EffectKind
+    private(set) var kind: EffectKind
 
     /// Weather that has stopped, but whose leavings are not all gone: snow thawing under rain,
     /// puddles drying, the last leaves lying about. It is kept going underneath the new weather
@@ -113,7 +121,6 @@ final class OverlayWindowController {
     }
 
     private static let rainbowDuration: TimeInterval = 18
-    private static let sleighDuration: TimeInterval = 13
 
     init(screen: NSScreen, kind: EffectKind, hidesFromScreenCapture: Bool, ignoresVisibility: Bool = false) {
         self.ignoresVisibility = ignoresVisibility
@@ -122,6 +129,7 @@ final class OverlayWindowController {
         geometry = ScreenGeometry(screen: screen)
         let size = screen.frame.size
         effect = EffectFactory.make(kind, size: size)
+        sideshow = Sideshow(size: size)
 
         window = OverlayWindow(
             contentRect: screen.frame,
@@ -162,7 +170,14 @@ final class OverlayWindowController {
         window.contentView = view
 
         dock = Self.findDock(on: screen, geometry: geometry)
+        sideshow.topInset = geometry.topInset
+        sideshow.onCue = { [weak self] cue in self?.onCue?(cue) }
+        sideshow.hostView = view
+        sideshow.pointerNow = { [weak self] in self?.pointerInScene() }
+        sideshow.setPaused(true)
+        host.addSublayer(sideshow.layer)
         installEffect()
+        updateCast()
 
         occlusionObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
@@ -177,8 +192,9 @@ final class OverlayWindowController {
             "dock=\(Int($0.surface.lowerBound))...\(Int($0.surface.upperBound)) clear=\(Int($0.keepClear.lowerBound))...\(Int($0.keepClear.upperBound))"
         } ?? "dock=none"
         let left = lingering.map { " | still here, \($0.kind.rawValue): \($0.effect.debugSummary)" }.joined()
+        let side = sideshow.debugSummary
         return "\(kind.rawValue): \(effect.debugSummary) running=\(isRendering) seen=\(seen) trusted=\(hasBeenSeen) "
-            + "updates=\(updates) at \(updateRate)/s \(dockNote)" + left
+            + "updates=\(updates) at \(updateRate)/s \(dockNote)" + left + (side.isEmpty ? "" : " | \(side)")
     }
 
     var debugDeviation: CGFloat { effect.debugDeviation }
@@ -219,6 +235,30 @@ final class OverlayWindowController {
         if effect.wind != wind { effect.wind = wind }
         let combined = plan.intensity * intensity
         if effect.intensity != combined { effect.intensity = combined }
+        updateCast()
+    }
+
+    /// What the user has chosen to have of the things that are not the weather itself.
+    func setSideOptions(_ newOptions: SideOptions) {
+        guard newOptions != sideOptions else { return }
+        sideOptions = newOptions
+        updateCast()
+    }
+
+    /// Brings out whatever belongs to the weather of the moment, and sends off what does not.
+    private func updateCast() {
+        sideshow.setAnimal(sideOptions.animals ? Animal.of(kind) : nil, intensity: userIntensity)
+        sideshow.wind = Double(effect.wind)
+        sideshow.setOccasion(sideOptions.programme)
+        // What was crossing the sky of other weather, or of the other half of the day, fades.
+        if let flying = sideshow.flyingNow,
+           flying != FlyBy.of(kind, isNight: true), flying != FlyBy.of(kind, isNight: false) {
+            sideshow.endFlyBy()
+        }
+        // The games are played with snowballs, and are out while there is snow to make them of.
+        sideshow.setGames(kind == .snow ? sideOptions.games : [])
+        sideshow.setKite(sideOptions.kite)
+        if timer != nil, updateRate != desiredUpdateRate { startTimer() }
     }
 
     /// One kind of weather hands over to another.
@@ -311,9 +351,17 @@ final class OverlayWindowController {
             }
             winter.onSnowballStrike = { [weak self] point, velocity, radius in
                 guard let self else { return }
+                self.sideshow.strike(at: point, velocity: velocity)
                 let frame = self.geometry.frame
                 self.onSnowballStrike?(CGPoint(x: frame.minX + point.x, y: frame.minY + point.y), velocity, radius)
             }
+            winter.onSquall = { [weak self] wind in
+                guard let self else { return }
+                self.onSquall?(wind, self.geometry.frame)
+            }
+        }
+        if let rain = effect as? RainEffect {
+            rain.onLightning = { [weak self] in self?.onLightning?() }
         }
         // Nothing moves unless the overlay is running.
         effect.setPaused(!isRendering)
@@ -364,9 +412,67 @@ final class OverlayWindowController {
     /// Developer aid: makes an occasional event of the current weather happen now.
     func debugTrigger(_ name: String) -> Bool {
         guard isRendering else { return false }
+        if name == "near" || name == "far" {
+            // The stand-in pointer goes beside whatever animal is out, or well away from it.
+            // With nothing out to be near, "far" still puts it in a corner out of the way.
+            let spot = sideshow.debugSpot
+            if spot == nil, name == "near" { return false }
+            let from = spot ?? CGPoint(x: view.bounds.width, y: 0)
+            debugPointer = name == "near"
+                ? CGPoint(x: from.x + 26, y: from.y + 12)
+                : CGPoint(x: from.x < view.bounds.width / 2 ? from.x + 420 : from.x - 420, y: from.y + 200)
+            Narrator.say("pointer \(name): at \(Int(debugPointer?.x ?? 0)),\(Int(debugPointer?.y ?? 0))")
+            return true
+        }
+        if name == "at" {
+            // The stand-in pointer goes right onto whatever is out: a balloon, say.
+            guard let spot = sideshow.debugSpot else { return false }
+            debugPointer = spot
+            Narrator.say("pointer at: \(Int(spot.x)),\(Int(spot.y))")
+            return true
+        }
         if effect.debugTrigger(name) { return true }
+        if sideshow.debugTrigger(name) { return true }
         return lingering.contains { $0.effect.debugTrigger(name) }
     }
+
+    // MARK: - Games
+
+    /// Where the games' best scores are kept.
+    var scores: ScoreBook {
+        get { sideshow.scores }
+        set { sideshow.scores = newValue }
+    }
+
+    /// What else stands on the edges of the desktop, in AppKit screen coordinates, that a game
+    /// is not to be set up on top of.
+    var obstacles: (() -> [(owner: Surface.Owner, stretch: ClosedRange<CGFloat>)])? {
+        didSet {
+            sideshow.obstacles = { [weak self] in
+                guard let self, let obstacles = self.obstacles else { return [] }
+                let left = self.geometry.frame.minX
+                return obstacles().map { ($0.owner, ($0.stretch.lowerBound - left)...($0.stretch.upperBound - left)) }
+            }
+        }
+    }
+
+    /// A snowball rolled or thrown by hand is on this screen, at `point` in AppKit screen coordinates.
+    /// - Returns: The share of its speed it keeps: all of it if no game was in its way.
+    func meetGames(ball id: String, atScreenPoint point: CGPoint, radius: CGFloat, velocity: CGVector) -> CGFloat {
+        guard isRendering else { return 1 }
+        let frame = geometry.frame
+        return sideshow.meet(
+            ball: id, at: CGPoint(x: point.x - frame.minX, y: point.y - frame.minY), radius: radius, velocity: velocity
+        )
+    }
+
+    /// Developer aid: where the middle of a piece of a game is, in AppKit screen coordinates.
+    func debugGameSpot(_ kind: KnockGame.Kind, piece: Int?) -> CGPoint? {
+        guard let spot = sideshow.debugGameSpot(kind, piece: piece) else { return nil }
+        return CGPoint(x: geometry.frame.minX + spot.x, y: geometry.frame.minY + spot.y)
+    }
+
+    var debugGames: [String] { sideshow.debugGames }
 
     // MARK: - Winter extras
 
@@ -413,10 +519,33 @@ final class OverlayWindowController {
         return winter.gatherSnow(from: owner, stretch: (stretch.lowerBound - left)...(stretch.upperBound - left))
     }
 
+    /// The pointer has gone from one spot on this screen to another (AppKit screen coordinates),
+    /// and leaves its mark in whatever settled snow that took it through.
+    @discardableResult
+    func pressSnow(fromScreenPoint from: CGPoint, to: CGPoint) -> CGFloat {
+        guard isRendering, let winter else { return 0 }
+        let origin = geometry.frame.origin
+        return winter.pressSnow(
+            from: CGPoint(x: from.x - origin.x, y: from.y - origin.y), to: CGPoint(x: to.x - origin.x, y: to.y - origin.y)
+        )
+    }
+
     /// How deep the snow lies on an edge at a spot on this screen (AppKit screen coordinates), in points.
     func snowDepth(on owner: Surface.Owner, atScreenX x: CGFloat) -> CGFloat {
         guard isRendering, let winter else { return 0 }
         return winter.snowDepth(on: owner, at: x - geometry.frame.minX)
+    }
+
+    /// A penguin has walked along an edge on this screen, and where there is snow enough its
+    /// feet have left their marks in it.
+    /// - Parameter spots: Where each foot came down along the edge, in AppKit screen coordinates.
+    func addFootprints(on owner: Surface.Owner, atScreenX spots: [CGFloat], small: Bool) {
+        guard isRendering, let winter, let surface = sideshow.surface(of: owner) else { return }
+        let left = geometry.frame.minX
+        let marks = spots.map { $0 - left }.filter { winter.snowDepth(on: owner, at: $0) >= 1.5 }
+        // Low in the snow, where its feet were.
+        sideshow.addFootprints(on: owner, at: marks.map { CGPoint(x: $0, y: surface.y + 2.6) }, small: small)
+        if timer != nil, updateRate != desiredUpdateRate { startTimer() }
     }
 
     /// Shows a puff of snow where a snowball burst, at a point in AppKit screen coordinates.
@@ -453,60 +582,28 @@ final class OverlayWindowController {
         return true
     }
 
-    /// Sends a sleigh across the sky. Returns false if it is not snowing here or one is already passing.
+    /// Lets off a few fireworks on this screen now. False if the weather is not showing here.
     @discardableResult
-    func flySleigh() -> Bool {
-        guard isRendering, kind == .snow, sleigh == nil, let image = Artwork.sleigh() else { return false }
-        let size = Artwork.sleighSize
-        let bounds = view.bounds
-        let flyingRight = Bool.random()
-
-        let picture = CALayer()
-        picture.actions = CALayer.noImplicitAnimations
-        picture.contents = image
-        picture.bounds = CGRect(origin: .zero, size: size)
-        // The picture faces right; flying left it is mirrored.
-        if !flyingRight { picture.setAffineTransform(CGAffineTransform(scaleX: -1, y: 1)) }
-
-        // A long, shallow arc across the upper part of the screen, from beyond one side to beyond the other.
-        let startX = flyingRight ? -size.width : bounds.width + size.width
-        let endX = flyingRight ? bounds.width + size.width : -size.width
-        let start = CGPoint(x: startX, y: bounds.height * .random(in: 0.56...0.70))
-        let end = CGPoint(x: endX, y: bounds.height * .random(in: 0.62...0.80))
-        let path = CGMutablePath()
-        path.move(to: start)
-        path.addQuadCurve(to: end, control: CGPoint(x: bounds.midX, y: bounds.height * 0.98))
-        picture.position = end
-        // In front of the weather.
-        picture.zPosition = 2
-        host.addSublayer(picture)
-
-        let fly = CAKeyframeAnimation(keyPath: "position")
-        fly.path = path
-        fly.calculationMode = .paced
-        fly.duration = Self.sleighDuration
-        picture.add(fly, forKey: "fly")
-
-        let bob = CABasicAnimation(keyPath: "transform.translation.y")
-        bob.fromValue = -3
-        bob.toValue = 3
-        bob.duration = 0.7
-        bob.autoreverses = true
-        bob.repeatCount = .infinity
-        bob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        picture.add(bob, forKey: "bob")
-        sleigh = picture
-
-        let timer = Timer(timeInterval: Self.sleighDuration + 0.2, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.sleigh?.removeFromSuperlayer()
-                self?.sleigh = nil
-                self?.sleighTimer = nil
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        sleighTimer = timer
+    func setOffFireworks(_ count: Int) -> Bool {
+        guard isRendering else { return false }
+        sideshow.fireworks.volley(count)
+        if timer != nil, updateRate != desiredUpdateRate { startTimer() }
         return true
+    }
+
+    /// What flies past in the weather this screen is showing, at this time of day.
+    var flyBy: FlyBy? {
+        FlyBy.of(kind, isNight: sideOptions.isDark)
+    }
+
+    /// Sends whatever flies past in this weather across the sky. Returns false if nothing does,
+    /// the weather is not showing here, or something is already on its way.
+    @discardableResult
+    func flyPast() -> Bool {
+        guard isRendering, let flyBy else { return false }
+        let sent = sideshow.fly(flyBy, isNight: sideOptions.isDark || kind.isOfTheNight)
+        if sent, timer != nil, updateRate != desiredUpdateRate { startTimer() }
+        return sent
     }
 
     /// Shows a rainbow for a little while, as the rain stops.
@@ -550,6 +647,7 @@ final class OverlayWindowController {
     /// Puts the plan into effect on this screen: show or hide the overlay, set its pace and density.
     func apply(_ newPlan: RunPlan) {
         plan = newPlan
+        sideshow.framesPerSecond = newPlan.framesPerSecond
         effect.framesPerSecond = newPlan.framesPerSecond
         for item in lingering { item.effect.framesPerSecond = newPlan.framesPerSecond }
         let combined = newPlan.intensity * userIntensity
@@ -568,6 +666,7 @@ final class OverlayWindowController {
                     skyIsEmpty = true
                 }
                 dropLingering()
+                sideshow.clear()
             }
         } else {
             if newPlan.isRunning, skyIsEmpty {
@@ -591,7 +690,9 @@ final class OverlayWindowController {
     /// The timer runs as fast as the most demanding weather on the screen needs; the rest are
     /// woken on some of its ticks and not others.
     private var desiredUpdateRate: Int {
-        lingering.reduce(rate(of: effect)) { max($0, rate(of: $1.effect)) }
+        let weather = lingering.reduce(rate(of: effect)) { max($0, rate(of: $1.effect)) }
+        let side = sideshow.updatesPerSecond
+        return side > 0 ? max(weather, min(plan.updatesPerSecond, side)) : weather
     }
 
     private func updateRendering() {
@@ -606,6 +707,7 @@ final class OverlayWindowController {
         // Pausing freezes everything where it is; resuming carries on from the same instant.
         effect.setPaused(!shouldRender)
         for item in lingering { item.effect.setPaused(!shouldRender) }
+        sideshow.setPaused(!shouldRender)
         if shouldRender {
             if windowsAreStale { pushWindows() }
             startTimer()
@@ -648,6 +750,12 @@ final class OverlayWindowController {
             }
             dismissSpent(at: now)
         }
+        if sideshow.updatesPerSecond > 0 {
+            let pointer = pointerInScene()
+            sideshow.nearPointer = pointer
+            sideshow.pointer = options.reactsToPointer ? pointer : nil
+            sideshow.advance()
+        }
         // Weather asks to be woken more often while something of its own is on the move.
         if updateRate != desiredUpdateRate { startTimer() }
     }
@@ -662,8 +770,8 @@ final class OverlayWindowController {
         timer = nil
         rainbowTimer?.invalidate()
         rainbowTimer = nil
-        sleighTimer?.invalidate()
-        sleighTimer = nil
+        postcardTimer?.invalidate()
+        postcardTimer = nil
         stopFollowing()
         window.orderOut(nil)
         window.close()
@@ -764,6 +872,7 @@ final class OverlayWindowController {
     private func tellFollowers(_ owner: Surface.Owner, _ origin: CGPoint?) {
         effect.follow(owner, to: origin)
         for item in lingering { item.effect.follow(owner, to: origin) }
+        sideshow.follow(owner, to: origin)
         let frame = geometry.frame
         onFollow?(owner, origin.map { CGPoint(x: frame.minX + $0.x, y: frame.minY + $0.y) })
     }
@@ -788,6 +897,7 @@ final class OverlayWindowController {
         }
         effect.surfacesDidChange(surfaces, velocities: sceneVelocities)
         for item in lingering { item.effect.surfacesDidChange(surfaces, velocities: sceneVelocities) }
+        sideshow.surfacesDidChange(surfaces, velocities: sceneVelocities)
 
         // Icicles hang from the undersides of windows, which only snow has any use for.
         if kind == .snow || lingering.contains(where: { $0.kind == .snow }) {
@@ -800,11 +910,93 @@ final class OverlayWindowController {
         if timer != nil, updateRate != desiredUpdateRate { startTimer() }
     }
 
+    // MARK: - Postcards
+
+    /// The windows on this screen as blank panes, the one furthest back first.
+    var postcardPanes: [Postcard.Pane] {
+        Postcard.panes(for: lastWindows, on: geometry.displayFrame)
+    }
+
+    /// The Dock as a pane, in points from the bottom-left corner of this screen.
+    var postcardDock: CGRect? {
+        guard let dock else { return nil }
+        let frame = geometry.displayFrame
+        let top = frame.maxY - dock.topY
+        guard top > 12 else { return nil }
+        // It stands a little clear of the bottom of the screen.
+        return CGRect(
+            x: dock.surface.lowerBound - frame.minX, y: 5,
+            width: dock.surface.upperBound - dock.surface.lowerBound, height: top - 5
+        )
+    }
+
+    var backingScale: CGFloat { window.backingScaleFactor }
+
+    private var postcardThumbnail: CALayer?
+    private var postcardTimer: Timer?
+
+    /// Shows a postcard that has just been saved, small, in the corner of the screen, for a
+    /// few seconds. It is part of the weather's own window, so like everything else in it a
+    /// click goes straight through it.
+    func showPostcard(_ card: CGImage) {
+        postcardTimer?.invalidate()
+        postcardThumbnail?.removeFromSuperlayer()
+        guard isRendering else { return }
+        let width: CGFloat = 230
+        let size = CGSize(width: width, height: width * CGFloat(card.height) / CGFloat(max(card.width, 1)))
+        let thumbnail = CALayer()
+        thumbnail.actions = CALayer.noImplicitAnimations
+        thumbnail.contents = card
+        thumbnail.bounds = CGRect(origin: .zero, size: size)
+        thumbnail.position = CGPoint(x: view.bounds.width - size.width / 2 - 28, y: 96 + size.height / 2)
+        thumbnail.zPosition = 6
+        thumbnail.shadowColor = CGColor(gray: 0, alpha: 1)
+        thumbnail.shadowOpacity = 0.35
+        thumbnail.shadowRadius = 10
+        thumbnail.shadowOffset = CGSize(width: 0, height: -4)
+        thumbnail.setAffineTransform(CGAffineTransform(rotationAngle: -0.035))
+        host.addSublayer(thumbnail)
+        postcardThumbnail = thumbnail
+
+        let lasts: CFTimeInterval = 3.4
+        let show = CAKeyframeAnimation(keyPath: "opacity")
+        show.values = [0, 1, 1, 0]
+        show.keyTimes = [0, 0.07, 0.85, 1]
+        show.duration = lasts
+        show.fillMode = .forwards
+        show.isRemovedOnCompletion = false
+        thumbnail.add(show, forKey: "show")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // It is set down: a little large at first, then its own size.
+            let settle = CABasicAnimation(keyPath: "transform.scale")
+            settle.fromValue = 1.18
+            settle.toValue = 1
+            settle.duration = 0.28
+            settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            thumbnail.add(settle, forKey: "settle")
+        }
+        let timer = Timer(timeInterval: lasts, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.postcardThumbnail?.removeFromSuperlayer()
+                self?.postcardThumbnail = nil
+                self?.postcardTimer = nil
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        postcardTimer = timer
+    }
+
     // MARK: - Debugging
 
-    /// Debugging only: draws the overlay's layers, where they are at this instant, into an image.
+    /// Debugging and postcards: draws the overlay's layers, where they are at this instant, into an image.
     /// It draws this app's own weather and nothing else; nothing is captured from the screen.
-    func renderSnapshot() -> CGImage? {
+    /// - Parameters:
+    ///   - adding: Draws whatever else belongs in the picture, over the weather. Its
+    ///     context is in points, with its origin at the bottom-left corner of this screen.
+    ///   - withNotices: Whether to draw what the app puts up for a moment to say it has done
+    ///     something, such as the little picture of a postcard just saved. A postcard leaves
+    ///     them out: they are not part of the weather.
+    func renderSnapshot(adding: ((CGContext) -> Void)? = nil, withNotices: Bool = true) -> CGImage? {
         let scale = window.backingScaleFactor
         let width = Int(view.bounds.width * scale)
         let height = Int(view.bounds.height * scale)
@@ -839,15 +1031,9 @@ final class OverlayWindowController {
             context.restoreGState()
         }
         effect.debugDraw(in: context)
-        if let sleigh, let image = Artwork.sleigh() {
-            let shown = sleigh.presentation() ?? sleigh
-            let size = Artwork.sleighSize
-            context.saveGState()
-            context.translateBy(x: shown.position.x, y: shown.position.y)
-            if sleigh.affineTransform().a < 0 { context.scaleBy(x: -1, y: 1) }
-            context.draw(image, in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
-            context.restoreGState()
-        }
+        sideshow.debugDraw(in: context)
+        adding?(context)
+        if withNotices, let postcardThumbnail { LayerPainter.draw(postcardThumbnail, in: context) }
         return context.makeImage()
     }
 }

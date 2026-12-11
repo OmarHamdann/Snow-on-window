@@ -93,14 +93,24 @@ public struct PlacedCharacter: Codable, Equatable, Sendable, Identifiable {
     /// How big it is next to the standard size. Absent for one of the standard size, which is
     /// also how every character saved before sizes existed reads.
     public var scale: Double?
+    /// What a snowman has on. Absent for one that wears everything it was made with, which is
+    /// also how every snowman saved before they could be undressed reads.
+    public var outfit: SnowmanOutfit?
 
-    public init(id: String = UUID().uuidString, x: Double, y: Double, variant: Int, scale: Double? = nil) {
+    public init(
+        id: String = UUID().uuidString, x: Double, y: Double, variant: Int, scale: Double? = nil,
+        outfit: SnowmanOutfit? = nil
+    ) {
         self.id = id
         self.x = x
         self.y = y
         self.variant = variant
         self.scale = scale
+        self.outfit = outfit
     }
+
+    /// What a snowman is wearing: what was written down, or everything it was made with.
+    public var worn: SnowmanOutfit { outfit ?? .complete(variant: variant) }
 
     public var origin: CGPoint { CGPoint(x: x, y: y) }
 

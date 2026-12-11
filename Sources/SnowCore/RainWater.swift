@@ -282,6 +282,9 @@ public struct GroundPuddles: Equatable, Sendable {
         /// How much water it holds when full, in square points.
         public var capacity: CGFloat
         public internal(set) var volume: CGFloat = 0
+        /// How wide the water was, from its middle to its edge, when whoever draws it was last
+        /// told that it had changed.
+        var announced: CGFloat = 0
 
         /// From 0, dry, to 1, full.
         public var fill: CGFloat { capacity > 0 ? min(max(volume / capacity, 0), 1) : 0 }
@@ -345,6 +348,17 @@ public struct GroundPuddles: Equatable, Sendable {
 
     public var totalVolume: CGFloat { hollows.reduce(0) { $0 + $1.volume } }
 
+    /// Says so when a puddle is no longer the width it was last said to be. Water mostly comes
+    /// and goes a little at a time, so it is what has built up since then that counts, not
+    /// what the last drop did.
+    private mutating func announce(_ index: Int) {
+        let shown = hollows[index].shownHalfWidth
+        let told = hollows[index].announced
+        guard abs(shown - told) > 0.25 || (shown == 0) != (told == 0) else { return }
+        hollows[index].announced = shown
+        revision += 1
+    }
+
     /// Says which stretches of the ground can be seen: the rest of it is under the Dock. When
     /// that changes, which is seldom, the hollows are laid out afresh in what can be seen now,
     /// each as full as the puddles were on the whole.
@@ -354,7 +368,10 @@ public struct GroundPuddles: Equatable, Sendable {
         let share = room > 0 ? totalVolume / room : 0
         stretches = visible
         hollows = Self.hollows(in: visible, seed: seed)
-        for index in hollows.indices { hollows[index].volume = hollows[index].capacity * share }
+        for index in hollows.indices {
+            hollows[index].volume = hollows[index].capacity * share
+            hollows[index].announced = hollows[index].shownHalfWidth
+        }
         revision += 1
     }
 
@@ -371,9 +388,8 @@ public struct GroundPuddles: Equatable, Sendable {
             if best == nil || distance < best!.distance { best = (index, distance) }
         }
         guard let best else { return false }
-        let before = hollows[best.index].shownHalfWidth
         hollows[best.index].volume = min(hollows[best.index].volume + area, hollows[best.index].capacity)
-        if abs(hollows[best.index].shownHalfWidth - before) > 0.25 { revision += 1 }
+        announce(best.index)
         return true
     }
 
@@ -381,6 +397,7 @@ public struct GroundPuddles: Equatable, Sendable {
     public mutating func fill(toShare share: CGFloat) {
         for index in hollows.indices {
             hollows[index].volume = hollows[index].capacity * min(max(share, 0), 1)
+            hollows[index].announced = hollows[index].shownHalfWidth
         }
         revision += 1
     }
@@ -389,9 +406,8 @@ public struct GroundPuddles: Equatable, Sendable {
     public mutating func dry(byShare share: CGFloat) {
         guard share > 0 else { return }
         for index in hollows.indices where hollows[index].volume > 0 {
-            let before = hollows[index].shownHalfWidth
             hollows[index].volume = max(hollows[index].volume - hollows[index].capacity * share, 0)
-            if abs(hollows[index].shownHalfWidth - before) > 0.25 || hollows[index].volume == 0 { revision += 1 }
+            announce(index)
         }
     }
 }

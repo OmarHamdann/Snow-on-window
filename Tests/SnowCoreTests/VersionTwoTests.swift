@@ -73,6 +73,33 @@ struct AutomaticWeatherTests {
         }
     }
 
+    @Test func fogComesInTheEarlyMorningAndNeverInSummer() {
+        for season in Season.allCases {
+            for hour in 0..<24 {
+                let scenes = WeatherForecaster.candidates(season: season, hour: hour).map(\.scene)
+                let misty = (5...9).contains(hour) && season != .summer
+                #expect(scenes.contains(.mistyMorning) == misty, "\(season) at \(hour)")
+            }
+        }
+    }
+
+    @Test func theNorthernLightsAreForWinterNightsAndClearSkiesForTheDay() {
+        for season in Season.allCases {
+            for hour in 0..<24 {
+                let scenes = WeatherForecaster.candidates(season: season, hour: hour).map(\.scene)
+                if scenes.contains(.northernLights) {
+                    #expect(season == .winter && WeatherForecaster.isNight(hour: hour))
+                }
+                if scenes.contains(.clearSky) {
+                    #expect(!WeatherForecaster.isNight(hour: hour))
+                    #expect(season == .spring || season == .summer)
+                }
+            }
+        }
+        #expect(WeatherForecaster.candidates(season: .winter, hour: 23).map(\.scene).contains(.northernLights))
+        #expect(WeatherForecaster.candidates(season: .summer, hour: 13).map(\.scene).contains(.clearSky))
+    }
+
     @Test func itSnowsInWinterAndNotInSummer() {
         let winter = WeatherForecaster.candidates(season: .winter, hour: 12).map(\.scene)
         #expect(winter.contains(.gentleSnowfall))

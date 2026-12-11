@@ -11,9 +11,24 @@ public enum EffectKind: String, CaseIterable, Sendable {
     case fireflies
     /// Shooting stars.
     case meteors
+    /// Fog, drifting by in banks.
+    case fog
+    /// The northern lights.
+    case aurora
+    /// A clear sky. Nothing falls: by day a few swallows cross it, and at night the stars are out.
+    case clear
+
+    /// Weather that belongs to the night, and is painted as night whatever the hour.
+    public var isOfTheNight: Bool {
+        self == .fireflies || self == .meteors || self == .aurora
+    }
 }
 
-/// User preferences, stored locally in `UserDefaults`. Nothing here ever leaves the Mac.
+/// User preferences, stored locally in `UserDefaults`.
+///
+/// Nothing here leaves the Mac, with one exception that the user has to ask for: while
+/// Automatic Weather is set to match real weather, the rounded position of the town they chose
+/// is sent to a public weather service, to ask what the weather is there. See `RealWeather`.
 public final class Settings {
     public enum Key: String, CaseIterable {
         case isEnabled
@@ -42,6 +57,24 @@ public final class Settings {
         case weatherChangedAt
         case penguins
         case iceAndFrost
+        case animals
+        case wallpaperFollowsClock
+        case sounds
+        case soundVolume
+        case newYearFireworks
+        case ramadanLanterns
+        case keepsOwnDay
+        case ownDayMonth
+        case ownDayDay
+        case drawsInSnow
+        case igloo
+        case bestCanThrows
+        case bestSkittleThrows
+        case tinCans
+        case skittles
+        case paperBoats
+        case flyKite
+        case realWeatherPlace
     }
 
     /// Posted on the main thread after any value changes. `object` is the `Settings` instance.
@@ -79,6 +112,20 @@ public final class Settings {
             Key.gustyWind.rawValue: true,
             Key.weatherRhythm.rawValue: WeatherRhythm.off.rawValue,
             Key.iceAndFrost.rawValue: true,
+            Key.animals.rawValue: true,
+            Key.wallpaperFollowsClock.rawValue: true,
+            Key.sounds.rawValue: false,
+            Key.soundVolume.rawValue: 0.5,
+            Key.newYearFireworks.rawValue: true,
+            Key.ramadanLanterns.rawValue: true,
+            Key.keepsOwnDay.rawValue: false,
+            Key.ownDayMonth.rawValue: 1,
+            Key.ownDayDay.rawValue: 1,
+            Key.drawsInSnow.rawValue: true,
+            Key.tinCans.rawValue: false,
+            Key.skittles.rawValue: false,
+            Key.paperBoats.rawValue: true,
+            Key.flyKite.rawValue: false,
         ])
     }
 
@@ -142,8 +189,9 @@ public final class Settings {
         set { set(newValue, for: .ploughsDockAutomatically) }
     }
 
-    /// Lets a sleigh fly across the sky every so often while it snows.
-    public var sleighVisits: Bool {
+    /// Lets something fly across the sky every so often: a sleigh while it snows, and in other
+    /// weather whatever belongs to it. Kept under the name it had when there was only the sleigh.
+    public var flyBys: Bool {
         get { defaults.bool(forKey: Key.sleighVisits.rawValue) }
         set { set(newValue, for: .sleighVisits) }
     }
@@ -271,6 +319,59 @@ public final class Settings {
         }
     }
 
+    /// The games that are set up, of those there are.
+    public var games: Set<KnockGame.Kind> {
+        var chosen: Set<KnockGame.Kind> = []
+        if tinCans { chosen.insert(.tinCans) }
+        if skittles { chosen.insert(.skittles) }
+        return chosen
+    }
+
+    private static func bestKey(for game: KnockGame.Kind) -> Key {
+        switch game {
+        case .tinCans: return .bestCanThrows
+        case .skittles: return .bestSkittleThrows
+        }
+    }
+
+    /// The fewest snowballs a game has ever been cleared with. Nil if it never has been.
+    public func bestThrows(for game: KnockGame.Kind) -> Int? {
+        let best = defaults.integer(forKey: Self.bestKey(for: game).rawValue)
+        return best > 0 ? best : nil
+    }
+
+    /// Writes down a new best, if it is one. Bookkeeping, not a preference: saved quietly,
+    /// without announcing a settings change.
+    /// - Returns: Whether it was better than what was written down before.
+    @discardableResult
+    public func recordThrows(_ count: Int, for game: KnockGame.Kind) -> Bool {
+        guard KnockGame.isBetter(count, than: bestThrows(for: game)) else { return false }
+        defaults.set(count, forKey: Self.bestKey(for: game).rawValue)
+        return true
+    }
+
+    /// Where the penguins' igloo stands: the middle of its foot along the bottom of a screen, in
+    /// the screen coordinates AppKit uses. Nil while there is none.
+    public var igloo: CGPoint? {
+        get {
+            guard let values = defaults.array(forKey: Key.igloo.rawValue) as? [Double], values.count == 2 else { return nil }
+            return CGPoint(x: values[0], y: values[1])
+        }
+        set {
+            guard newValue != igloo else { return }
+            if let newValue {
+                set([Double(newValue.x), Double(newValue.y)], for: .igloo)
+            } else {
+                defaults.removeObject(forKey: Key.igloo.rawValue)
+                if batchDepth > 0 {
+                    changedInBatch = true
+                } else {
+                    NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+                }
+            }
+        }
+    }
+
     /// Writes down where the penguins have wandered to: for each one named, its new bottom-left
     /// corner. Which penguins there are stays as it is. Bookkeeping, not a preference: saved
     /// quietly, without announcing a settings change.
@@ -288,6 +389,104 @@ public final class Settings {
         }
         guard changed, let data = try? JSONEncoder().encode(all) else { return }
         defaults.set(data, forKey: Key.penguins.rawValue)
+    }
+
+    /// An animal comes out in some kinds of weather: a frog in the rain, a hedgehog among the
+    /// leaves, butterflies in the blossom, an owl on starry nights.
+    public var animals: Bool {
+        get { defaults.bool(forKey: Key.animals.rawValue) }
+        set { set(newValue, for: .animals) }
+    }
+
+    /// Whether the painted wallpaper follows the clock: dawn, day, dusk and night, with the moon
+    /// in the phase it is really in. It only does anything while the wallpaper changes with the weather.
+    public var wallpaperFollowsClock: Bool {
+        get { defaults.bool(forKey: Key.wallpaperFollowsClock.rawValue) }
+        set { set(newValue, for: .wallpaperFollowsClock) }
+    }
+
+    /// Whether the weather can be heard: rain, hail, wind, crickets, and thunder after lightning.
+    /// The app makes the sounds itself. Off unless the user switches it on.
+    public var sounds: Bool {
+        get { defaults.bool(forKey: Key.sounds.rawValue) }
+        set { set(newValue, for: .sounds) }
+    }
+
+    /// How loud the sounds are, from 0 to 1.
+    public var soundVolume: Double {
+        get { min(max(defaults.double(forKey: Key.soundVolume.rawValue), 0), 1) }
+        set { set(min(max(newValue, 0), 1), for: .soundVolume) }
+    }
+
+    /// Whether fireworks go up after dark on New Year's Eve and New Year's Day.
+    public var newYearFireworks: Bool {
+        get { defaults.bool(forKey: Key.newYearFireworks.rawValue) }
+        set { set(newValue, for: .newYearFireworks) }
+    }
+
+    /// Whether a string of lanterns hangs along the top of the screen through Ramadan.
+    public var ramadanLanterns: Bool {
+        get { defaults.bool(forKey: Key.ramadanLanterns.rawValue) }
+        set { set(newValue, for: .ramadanLanterns) }
+    }
+
+    /// Whether the user keeps a day of their own, with balloons by day and fireworks after dark.
+    public var keepsOwnDay: Bool {
+        get { defaults.bool(forKey: Key.keepsOwnDay.rawValue) }
+        set { set(newValue, for: .keepsOwnDay) }
+    }
+
+    /// The user's own day, which comes round every year. Kept whether or not it is switched on.
+    public var ownDay: MonthDay {
+        get { MonthDay(month: defaults.integer(forKey: Key.ownDayMonth.rawValue), day: defaults.integer(forKey: Key.ownDayDay.rawValue)) }
+        set {
+            batch {
+                set(newValue.month, for: .ownDayMonth)
+                set(newValue.day, for: .ownDayDay)
+            }
+        }
+    }
+
+    /// The occasions the user keeps, as the calendar is to be asked about them.
+    public var occasionChoices: OccasionChoices {
+        OccasionChoices(newYear: newYearFireworks, ramadan: ramadanLanterns, ownDay: keepsOwnDay ? ownDay : nil)
+    }
+
+    /// Whether the pointer leaves furrows in settled snow as it passes through it.
+    public var drawsInSnow: Bool {
+        get { defaults.bool(forKey: Key.drawsInSnow.rawValue) }
+        set { set(newValue, for: .drawsInSnow) }
+    }
+
+    /// Whether a stack of tin cans stands on a window while it snows, to be knocked down with snowballs.
+    public var tinCans: Bool {
+        get { defaults.bool(forKey: Key.tinCans.rawValue) }
+        set { set(newValue, for: .tinCans) }
+    }
+
+    /// Whether a row of ice skittles stands at the bottom of the screen while it snows, to be bowled at.
+    public var skittles: Bool {
+        get { defaults.bool(forKey: Key.skittles.rawValue) }
+        set { set(newValue, for: .skittles) }
+    }
+
+    /// A paper boat floats on a rain puddle that is wide enough for one.
+    public var paperBoats: Bool {
+        get { defaults.bool(forKey: Key.paperBoats.rawValue) }
+        set { set(newValue, for: .paperBoats) }
+    }
+
+    /// A kite flies on a string held by the pointer.
+    public var flyKite: Bool {
+        get { defaults.bool(forKey: Key.flyKite.rawValue) }
+        set { set(newValue, for: .flyKite) }
+    }
+
+    /// The town whose real weather is shown while Automatic Weather is set to match it. The
+    /// user types its name; nothing ever finds out where the Mac itself is.
+    public var realWeatherPlace: WeatherPlace? {
+        get { WeatherPlace(encoded: defaults.string(forKey: Key.realWeatherPlace.rawValue) ?? "") }
+        set { set(newValue?.encoded ?? "", for: .realWeatherPlace) }
     }
 
     /// Which language the app's menus and windows use: the Mac's own, or one picked here.

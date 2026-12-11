@@ -280,6 +280,90 @@ public struct SnowPile: Equatable, Sendable {
         return crumbler.clumps()
     }
 
+    /// What pressing into the snow did, in square points.
+    public struct Press: Equatable, Sendable {
+        /// How much snow was under what was pressed in.
+        public var pressed: CGFloat = 0
+        /// How much of that was squeezed out to the sides and heaped up there.
+        public var heaped: CGFloat = 0
+        /// How much was squeezed out and found no room: the sides were full, or there were none.
+        public var spilled: CGFloat = 0
+
+        public init() {}
+    }
+
+    /// The share of snow that is squeezed out to the sides when something is pressed into it.
+    /// The rest packs down where it is.
+    public static let squeezedShare: CGFloat = 0.55
+    /// Of what is squeezed out, the share that goes ahead of something moving along the edge.
+    public static let ploughedAhead: CGFloat = 0.72
+    /// How many columns either side of a furrow the snow squeezed out of it is heaped over.
+    static let heapWidth = 4
+
+    /// Presses something round down into the snow, as a finger does, and leaves the mark of it.
+    ///
+    /// The snow under it is lowered to its shape. Part of that packs down; the rest is squeezed
+    /// out and heaped up either side, more of it ahead if the thing is moving along.
+    ///
+    /// - Parameters:
+    ///   - x: Where its middle is along the edge, relative to column 0.
+    ///   - bottom: How high its lowest point is above the edge. Nothing is pressed below the edge.
+    ///   - radius: Its radius, in points.
+    ///   - push: Which way it is moving along the edge: below zero to the left, above to the right,
+    ///     zero for straight down.
+    ///   - columns: The columns it can touch and heap snow on; defaults to all.
+    @discardableResult
+    public mutating func press(
+        atLocalX x: CGFloat, bottom: CGFloat, radius: CGFloat, push: CGFloat = 0, within columns: Range<Int>? = nil
+    ) -> Press {
+        let allowed = (columns ?? heights.indices).clamped(to: heights.indices)
+        var result = Press()
+        guard !allowed.isEmpty, radius > 0, x.isFinite, bottom.isFinite else { return result }
+        let width = configuration.columnWidth
+        let first = max(Int(((x - radius) / width).rounded(.down)), allowed.lowerBound)
+        let last = min(Int(((x + radius) / width).rounded(.up)), allowed.upperBound - 1)
+        guard first <= last else { return result }
+
+        var lowered: CGFloat = 0
+        var touched: Range<Int>?
+        for index in first...last {
+            let off = (CGFloat(index) + 0.5) * width - x
+            guard abs(off) < radius else { continue }
+            // The underside of a disc: lowest in the middle, rising to the sides.
+            let floor = max(bottom + radius - (radius * radius - off * off).squareRoot(), 0)
+            guard heights[index] > floor else { continue }
+            lowered += heights[index] - floor
+            heights[index] = floor
+            touched = (touched?.lowerBound ?? index)..<(index + 1)
+        }
+        guard let touched, lowered > 0 else { return result }
+        result.pressed = lowered * width
+
+        // What is squeezed out goes to the columns just beyond the mark, most to the nearest.
+        let squeezed = lowered * Self.squeezedShare
+        let ahead = push == 0 ? 0.5 : Self.ploughedAhead
+        let weights = (0..<Self.heapWidth).map { CGFloat(Self.heapWidth - $0) }
+        let weightSum = weights.reduce(0, +)
+        for (side, share) in [(1, push >= 0 ? ahead : 1 - ahead), (-1, push >= 0 ? 1 - ahead : ahead)] {
+            let edge = side > 0 ? touched.upperBound : touched.lowerBound - 1
+            for (step, weight) in weights.enumerated() {
+                let index = edge + side * step
+                let amount = squeezed * share * weight / weightSum
+                guard allowed.contains(index) else {
+                    result.spilled += amount * width
+                    continue
+                }
+                // A heap stands no higher than the column can hold.
+                let room = max(limits[index] - heights[index], 0)
+                let taken = min(amount, room)
+                heights[index] += taken
+                result.heaped += taken * width
+                result.spilled += (amount - taken) * width
+            }
+        }
+        return result
+    }
+
     /// Lowers the snow everywhere by `depth` points, as a thaw does. What melts is gone.
     /// - Returns: How much went, in square points.
     @discardableResult

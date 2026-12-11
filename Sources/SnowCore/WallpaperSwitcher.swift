@@ -20,8 +20,26 @@ public struct WallpaperLibrary: Equatable, Sendable {
 
     /// The file for one kind of weather, painted at one size. Each screen size gets its own painting.
     public func fileURL(for effect: EffectKind, pixelSize: CGSize) -> URL {
-        let name = "\(effect.rawValue)-v\(Self.paintingVersion)-\(Int(pixelSize.width))x\(Int(pixelSize.height)).jpg"
+        fileURL(for: effect, sky: nil, pixelSize: pixelSize)
+    }
+
+    /// The file for one kind of weather under one sky. Without a sky it is the painting as it
+    /// always was: by day, or for the weather of the night, at night under a full moon.
+    public func fileURL(for effect: EffectKind, sky: SkyLook?, pixelSize: CGSize) -> URL {
+        let tag = sky?.fileTag ?? ""
+        let name = "\(effect.rawValue)\(tag)-v\(Self.paintingVersion)-\(Int(pixelSize.width))x\(Int(pixelSize.height)).jpg"
         return directory.appendingPathComponent(name)
+    }
+
+    /// Of the files in the library's folder, the night paintings that show some other moon than
+    /// tonight's. The moon will not be that shape again for weeks, so they can be cleared out.
+    public static func nightPaintings(in names: [String], notOf step: Int) -> [String] {
+        names.filter { name in
+            guard let marker = name.range(of: "-night-m"), let painted = Int(name[marker.upperBound...].prefix(2)) else {
+                return false
+            }
+            return painted != step
+        }
     }
 
     /// Whether a file is one of the app's own paintings.

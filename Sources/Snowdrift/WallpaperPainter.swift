@@ -8,9 +8,15 @@ import SnowCore
 /// weather always gives the same picture, because each one starts from its own fixed seed.
 /// A painting is built the way a landscape painter would: sky first, then each range of hills from
 /// the farthest to the nearest, trees on top, and finally a pass of faint brush marks over everything.
+///
+/// A painting can also be asked for under a particular sky: at dawn, by day, at dusk or at
+/// night. It is then the same place, hill for hill and tree for tree, seen in the light of that
+/// hour, with the sun low or gone and, at night, the stars out and the moon in its phase.
 enum WallpaperPainter {
     /// Paints the wallpaper for one kind of weather.
-    static func paint(_ effect: EffectKind, pixelSize: CGSize) -> CGImage? {
+    /// - Parameter sky: The hour to paint it at. Without one it is painted as it always was:
+    ///   by day, or for the weather of the night, at night under a full moon.
+    static func paint(_ effect: EffectKind, sky: SkyLook? = nil, pixelSize: CGSize) -> CGImage? {
         let width = Int(pixelSize.width)
         let height = Int(pixelSize.height)
         guard width > 0, height > 0, let context = CGContext(
@@ -20,7 +26,10 @@ enum WallpaperPainter {
             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ) else { return nil }
 
-        var canvas = Canvas(context: context, width: CGFloat(width), height: CGFloat(height), seed: seed(for: effect))
+        var canvas = Canvas(
+            context: context, width: CGFloat(width), height: CGFloat(height), seed: seed(for: effect),
+            sky: sky?.suited(to: effect), paintedAsNight: effect.isOfTheNight
+        )
         switch effect {
         case .snow: canvas.paintWinter()
         case .rain: canvas.paintRain()
@@ -29,6 +38,9 @@ enum WallpaperPainter {
         case .sakura: canvas.paintSpring()
         case .fireflies: canvas.paintNight()
         case .meteors: canvas.paintStarlight()
+        case .fog: canvas.paintFog()
+        case .aurora: canvas.paintAurora()
+        case .clear: canvas.paintClear()
         }
         canvas.finish()
         return context.makeImage()
@@ -52,6 +64,9 @@ enum WallpaperPainter {
         case .sakura: return 0x5A6
         case .fireflies: return 0xF1F
         case .meteors: return 0x57A2
+        case .fog: return 0xF06
+        case .aurora: return 0xA0A
+        case .clear: return 0xC1EA
         }
     }
 }
@@ -85,6 +100,41 @@ private struct Tint {
     static let black = Tint(0, 0, 0)
 }
 
+/// The light of an hour: what every colour of a painting is seen through.
+private struct Light {
+    /// How much of its colour everything loses first, going grey.
+    var drain: CGFloat = 0
+    /// What is then left of the red, the green and the blue.
+    var gain = Tint(1, 1, 1)
+    /// And what is added to each, so that shadows are not black.
+    var lift = Tint(0, 0, 0)
+    /// Broad day, which changes nothing.
+    var isPlain = true
+
+    static let plain = Light()
+
+    static func of(_ part: DayPart) -> Light {
+        switch part {
+        case .day: return .plain
+        // Dawn is rosy and a little dim.
+        case .dawn: return Light(drain: 0.1, gain: Tint(1, 0.86, 0.88), lift: Tint(0.03, 0.01, 0.03), isPlain: false)
+        // Dusk is redder and dimmer.
+        case .dusk: return Light(drain: 0.14, gain: Tint(0.96, 0.72, 0.70), lift: Tint(0.04, 0.01, 0.05), isPlain: false)
+        // By night what colour is left is blue.
+        case .night: return Light(drain: 0.5, gain: Tint(0.19, 0.27, 0.47), lift: Tint(0.01, 0.02, 0.05), isPlain: false)
+        }
+    }
+
+    func through(_ tint: Tint) -> Tint {
+        guard !isPlain else { return tint }
+        let grey = 0.3 * tint.red + 0.59 * tint.green + 0.11 * tint.blue
+        func seen(_ value: CGFloat, _ gain: CGFloat, _ lift: CGFloat) -> CGFloat {
+            min(max((value + (grey - value) * drain) * gain + lift, 0), 1)
+        }
+        return Tint(seen(tint.red, gain.red, lift.red), seen(tint.green, gain.green, lift.green), seen(tint.blue, gain.blue, lift.blue))
+    }
+}
+
 /// The line where a range of hills meets the sky.
 private struct Ridge {
     /// Heights in pixels at evenly spaced points across the picture.
@@ -111,12 +161,35 @@ private struct Canvas {
     let width: CGFloat
     let height: CGFloat
     var rng: SeededGenerator
+    /// The part of the day being painted.
+    private let part: DayPart
+    /// Whether the painting follows the clock at all: with no sky asked for, it does not.
+    private let followsClock: Bool
+    /// The light everything is seen in. Paintings of the night are in night colours already.
+    private let light: Light
+    /// Tonight's moon, where the painting has a sky to put it in.
+    private let moon: (phase: MoonPhase, southern: Bool)?
+    /// What is added to a sky for the hour, the stars above all, is placed by this and not by
+    /// `rng`, so that the land comes out the same at every hour.
+    private var skyRng: SeededGenerator
+    /// A sun low on the horizon, waiting for the far hills to be drawn so that it can sit on them.
+    private var lowSun: (x: CGFloat, radius: CGFloat, tint: Tint, halo: Tint)?
 
-    init(context: CGContext, width: CGFloat, height: CGFloat, seed: UInt64) {
+    init(context: CGContext, width: CGFloat, height: CGFloat, seed: UInt64, sky: SkyLook? = nil, paintedAsNight: Bool = false) {
         self.context = context
         self.width = width
         self.height = height
         rng = SeededGenerator(seed: seed)
+        skyRng = SeededGenerator(seed: seed ^ 0x5EED_0F5C)
+        part = sky?.part ?? (paintedAsNight ? .night : .day)
+        followsClock = sky != nil && !paintedAsNight
+        light = followsClock ? Light.of(part) : .plain
+        moon = sky.map { (MoonPhase(step: $0.moonStep), $0.southern) }
+    }
+
+    /// A colour as it looks in the light of the hour being painted.
+    private func ink(_ tint: Tint, _ alpha: CGFloat = 1) -> CGColor {
+        light.through(tint).color(alpha)
     }
 
     /// One thousandth of the picture's height.
@@ -131,23 +204,42 @@ private struct Canvas {
 
     /// Fills the whole picture with a sky that changes colour from the horizon up.
     /// Each stop is a height (0 bottom, 1 top) and the colour there.
-    private func sky(_ stops: [(CGFloat, Tint)]) {
+    /// - Parameter open: Whether the sky can be seen: under heavy cloud or in fog there are no stars.
+    private mutating func sky(_ stops: [(CGFloat, Tint)], open: Bool = true) {
         guard let gradient = CGGradient(
             colorsSpace: colorSpace,
-            colors: stops.map { $0.1.color() } as CFArray,
+            colors: stops.map { ink($0.1) } as CFArray,
             locations: stops.map(\.0)
         ) else { return }
         context.drawLinearGradient(
             gradient, start: .zero, end: CGPoint(x: 0, y: height),
             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
         )
+        guard followsClock else { return }
+        switch part {
+        case .dawn, .dusk:
+            // The sun is on the horizon, in the east at dawn and the west at dusk, and its
+            // light lies along the hills.
+            let x: CGFloat = part == .dawn ? 0.27 : 0.73
+            let warm = part == .dawn ? Tint(1, 0.70, 0.50) : Tint(1, 0.50, 0.28)
+            glow(x, 0.45, radius: 0.66, warm, open ? 0.55 : 0.26, squash: 0.34, ownLight: true)
+            glow(x, 0.47, radius: 0.22, Tint(1, 0.90, 0.66), open ? 0.5 : 0.2, squash: 0.6, ownLight: true)
+        case .night where open:
+            nightStars(count: 420, above: 0.3)
+        default:
+            break
+        }
     }
 
     /// A soft patch of light that fades out to nothing.
-    private func glow(_ x: CGFloat, _ y: CGFloat, radius: CGFloat, _ tint: Tint, _ alpha: CGFloat, squash: CGFloat = 1) {
+    /// - Parameter ownLight: It is a light itself, and the hour does not change its colour.
+    private func glow(
+        _ x: CGFloat, _ y: CGFloat, radius: CGFloat, _ tint: Tint, _ alpha: CGFloat, squash: CGFloat = 1, ownLight: Bool = false
+    ) {
+        let shade = ownLight ? tint : light.through(tint)
         guard let gradient = CGGradient(
             colorsSpace: colorSpace,
-            colors: [tint.color(alpha), tint.color(alpha * 0.45), tint.color(0)] as CFArray,
+            colors: [shade.color(alpha), shade.color(alpha * 0.45), shade.color(0)] as CFArray,
             locations: [0, 0.45, 1]
         ) else { return }
         context.saveGState()
@@ -158,12 +250,145 @@ private struct Canvas {
     }
 
     /// The sun or the moon: a soft halo with a disc at its centre.
-    private func disc(_ x: CGFloat, _ y: CGFloat, radius: CGFloat, _ tint: Tint, halo: Tint, haloAlpha: CGFloat) {
-        glow(x, y, radius: radius * 9, halo, haloAlpha * 0.5)
-        glow(x, y, radius: radius * 3.2, halo, haloAlpha)
-        context.setFillColor(tint.color())
+    private func disc(
+        _ x: CGFloat, _ y: CGFloat, radius: CGFloat, _ tint: Tint, halo: Tint, haloAlpha: CGFloat, ownLight: Bool = false
+    ) {
+        glow(x, y, radius: radius * 9, halo, haloAlpha * 0.5, ownLight: ownLight)
+        glow(x, y, radius: radius * 3.2, halo, haloAlpha, ownLight: ownLight)
+        context.setFillColor(ownLight ? tint.color() : ink(tint))
         let r = radius * height
         context.fillEllipse(in: CGRect(x: x * width - r, y: y * height - r, width: r * 2, height: r * 2))
+    }
+
+    /// The sun, where a painting shows it. At dawn and dusk it is not here but low on the far
+    /// hills, on its own side of the sky; at night the moon is out in its place.
+    private mutating func sun(_ x: CGFloat, _ y: CGFloat, radius: CGFloat, _ tint: Tint, halo: Tint, haloAlpha: CGFloat) {
+        guard followsClock else { return disc(x, y, radius: radius, tint, halo: halo, haloAlpha: haloAlpha) }
+        switch part {
+        case .day: disc(x, y, radius: radius, tint, halo: halo, haloAlpha: haloAlpha)
+        case .dawn: lowSun = (0.27, radius * 1.2, Tint(1, 0.88, 0.62), Tint(1, 0.72, 0.44))
+        case .dusk: lowSun = (0.73, radius * 1.2, Tint(1, 0.70, 0.40), Tint(1, 0.48, 0.24))
+        case .night: moonDisc(x, max(y, 0.74), radius: radius * 0.92)
+        }
+    }
+
+    /// For a painting whose sun is only a brightness in the sky: at dawn and dusk it shows on the
+    /// hills like any other, and at night the moon is out.
+    private mutating func sunBehindHaze(_ x: CGFloat, _ y: CGFloat, radius: CGFloat) {
+        guard followsClock else { return }
+        switch part {
+        case .day: break
+        case .dawn: lowSun = (0.27, radius * 1.2, Tint(1, 0.88, 0.62), Tint(1, 0.72, 0.44))
+        case .dusk: lowSun = (0.73, radius * 1.2, Tint(1, 0.70, 0.40), Tint(1, 0.48, 0.24))
+        case .night: moonDisc(x, max(y, 0.74), radius: radius * 0.92)
+        }
+    }
+
+    /// The moon, in the shape it has tonight. With no night to go by, it is full.
+    ///
+    /// The lit part is the half of the disc on the side the sun is, with the line between light
+    /// and dark, which is half an ellipse, added to it or cut out of it. North of the equator a
+    /// growing moon is lit on the right; south of it, on the left.
+    private func moonDisc(_ x: CGFloat, _ y: CGFloat, radius: CGFloat) {
+        let face = Tint(0.98, 0.97, 0.90)
+        let halo = Tint(0.74, 0.82, 1)
+        guard let moon else {
+            return disc(x, y, radius: radius, face, halo: halo, haloAlpha: 0.34, ownLight: true)
+        }
+        let lit = CGFloat(moon.phase.lit)
+        // The less of it is lit, the less it lights the sky round it.
+        let shine = 0.34 * (0.2 + 0.8 * lit)
+        glow(x, y, radius: radius * 9, halo, shine * 0.5, ownLight: true)
+        glow(x, y, radius: radius * 3.2, halo, shine, ownLight: true)
+
+        let r = radius * height
+        let centre = CGPoint(x: x * width, y: y * height)
+        let whole = CGRect(x: centre.x - r, y: centre.y - r, width: r * 2, height: r * 2)
+        // The dark part can just be made out, a shade lighter than the sky, as it is by the
+        // light the earth throws back on it.
+        context.setFillColor(Tint(0.56, 0.63, 0.82).color(0.1))
+        context.fillEllipse(in: whole)
+        guard lit > 0.012 else { return }
+
+        let onRight = moon.phase.isWaxing != moon.southern
+        let side: CGFloat = onRight ? 1 : -1
+        // How far the line between light and dark stands out from the middle, and to which side:
+        // towards the light for a crescent, away from it once the moon is more than half lit.
+        let bulge = r * abs(CGFloat(cos(2 * Double.pi * moon.phase.age))) * (lit > 0.5 ? -side : side)
+        let kappa: CGFloat = 0.5523
+        let shape = CGMutablePath()
+        shape.move(to: CGPoint(x: centre.x, y: centre.y - r))
+        shape.addArc(center: centre, radius: r, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: !onRight)
+        shape.addCurve(
+            to: CGPoint(x: centre.x + bulge, y: centre.y),
+            control1: CGPoint(x: centre.x + bulge * kappa, y: centre.y + r),
+            control2: CGPoint(x: centre.x + bulge, y: centre.y + r * kappa)
+        )
+        shape.addCurve(
+            to: CGPoint(x: centre.x, y: centre.y - r),
+            control1: CGPoint(x: centre.x + bulge, y: centre.y - r * kappa),
+            control2: CGPoint(x: centre.x + bulge * kappa, y: centre.y - r)
+        )
+        shape.closeSubpath()
+
+        context.saveGState()
+        context.addPath(shape)
+        context.clip()
+        context.setFillColor(face.color())
+        context.fill(whole)
+        // Its seas: a few soft grey patches, always in the same places.
+        context.setFillColor(Tint(0.70, 0.72, 0.74).color(0.42))
+        for sea in [(-0.30, 0.34, 0.30), (0.14, 0.42, 0.22), (0.34, 0.02, 0.26), (-0.12, -0.30, 0.20), (-0.46, -0.06, 0.14)] as [(CGFloat, CGFloat, CGFloat)] {
+            context.fillEllipse(in: CGRect(
+                x: centre.x + (sea.0 - sea.2) * r, y: centre.y + (sea.1 - sea.2 * 0.8) * r,
+                width: sea.2 * 2 * r, height: sea.2 * 1.6 * r
+            ))
+        }
+        context.restoreGState()
+    }
+
+    /// The stars of a night sky that by day has none. They are placed by a generator of their
+    /// own, and shine with their own light.
+    private mutating func nightStars(count: Int, above floor: CGFloat) {
+        for _ in 0..<count {
+            let x = CGFloat.random(in: 0...1, using: &skyRng) * width
+            let y = CGFloat.random(in: floor...1, using: &skyRng) * height
+            let size = pow(CGFloat.random(in: 0...1, using: &skyRng), 3) * 2.2 + 0.6
+            let tint = Tint(.random(in: 0.85...1, using: &skyRng), .random(in: 0.88...1, using: &skyRng), 1)
+            context.setFillColor(tint.color(.random(in: 0.25...0.95, using: &skyRng)))
+            context.fillEllipse(in: CGRect(x: x, y: y, width: size * unit, height: size * unit))
+        }
+    }
+
+    /// A curtain of the northern lights: fine rays of light standing on a wavy line across the sky.
+    private mutating func curtain(
+        from start: CGFloat, to end: CGFloat, at y: CGFloat, reach: CGFloat, low: Tint, high: Tint, strength: CGFloat
+    ) {
+        let rays = 280
+        let phases = (0..<4).map { _ in random(0, 2 * .pi) }
+        let breadth = (end - start) * width / CGFloat(rays)
+        for index in 0..<rays {
+            let t = CGFloat(index) / CGFloat(rays - 1)
+            let foot = (y + 0.035 * sin(t * 5.2 + phases[0]) + 0.016 * sin(t * 13 + phases[1])) * height
+            let tall = reach * (0.62 + 0.38 * sin(t * 7.4 + phases[2])) * random(0.75, 1) * height
+            let ends = min(t / 0.12, (1 - t) / 0.12, 1)
+            let bright = pow(0.5 + 0.5 * sin(t * 9.1 + phases[3]), 1.5)
+            let alpha = strength * ends * (0.3 + 0.7 * bright) * random(0.7, 1)
+            guard let gradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [ink(low, 0), ink(low, alpha), ink(low.mixed(with: high, 0.5), alpha * 0.45), ink(high, 0)] as CFArray,
+                locations: [0, 0.06, 0.45, 1]
+            ) else { continue }
+            let strip = CGRect(
+                x: (start + (end - start) * t) * width, y: foot - 0.012 * height, width: breadth + 0.5, height: tall + 0.012 * height
+            )
+            context.saveGState()
+            context.clip(to: strip)
+            context.drawLinearGradient(
+                gradient, start: CGPoint(x: 0, y: strip.minY), end: CGPoint(x: 0, y: strip.maxY), options: []
+            )
+            context.restoreGState()
+        }
     }
 
     /// A cloud: a long soft body with puffs along it, close enough together to merge into one shape.
@@ -185,7 +410,7 @@ private struct Canvas {
             let y = random(floor, 1) * height
             let size = pow(random(0, 1), 3) * 2.2 + 0.6
             let tint = Tint(random(0.85, 1), random(0.88, 1), 1)
-            context.setFillColor(tint.color(random(0.25, 0.95)))
+            context.setFillColor(ink(tint, random(0.25, 0.95)))
             context.fillEllipse(in: CGRect(x: x, y: y, width: size * unit, height: size * unit))
         }
     }
@@ -221,6 +446,14 @@ private struct Canvas {
         }
         let ridge = Ridge(heights: heights, width: width)
 
+        // A sun on the horizon sits on the first hills to be drawn, the farthest, and they are
+        // then drawn over the lower part of it.
+        if let low = lowSun {
+            lowSun = nil
+            let y = ridge.height(at: low.x * width) / height + low.radius * 0.3
+            disc(low.x, y, radius: low.radius, low.tint, halo: low.halo, haloAlpha: 0.8, ownLight: true)
+        }
+
         let outline = CGMutablePath()
         outline.move(to: .zero)
         for (index, y) in heights.enumerated() {
@@ -232,7 +465,7 @@ private struct Canvas {
         context.saveGState()
         context.addPath(outline)
         context.clip()
-        if let gradient = CGGradient(colorsSpace: colorSpace, colors: [bottom.color(), top.color()] as CFArray, locations: [0, 1]) {
+        if let gradient = CGGradient(colorsSpace: colorSpace, colors: [ink(bottom), ink(top)] as CFArray, locations: [0, 1]) {
             context.drawLinearGradient(
                 gradient,
                 start: CGPoint(x: 0, y: max(ridge.top - (rise * 2 + 0.2) * height, 0)),
@@ -249,7 +482,7 @@ private struct Canvas {
             let length = random(0.12, 0.45)
             let drop = random(0.006, rise + 0.1) * height
             let tint = mark % 2 == 0 ? top.brightened(1.12) : bottom.brightened(0.86)
-            context.setStrokeColor(tint.color(random(0.08, 0.2)))
+            context.setStrokeColor(ink(tint, random(0.08, 0.2)))
             context.setLineWidth(random(5, 20) * unit)
             let first = max(Int(start * CGFloat(samples)), 0)
             let last = min(Int((start + length) * CGFloat(samples)), samples)
@@ -268,7 +501,7 @@ private struct Canvas {
     private func mist(at y: CGFloat, depth: CGFloat, _ tint: Tint, _ alpha: CGFloat) {
         guard let gradient = CGGradient(
             colorsSpace: colorSpace,
-            colors: [tint.color(0), tint.color(alpha), tint.color(0)] as CFArray,
+            colors: [ink(tint, 0), ink(tint, alpha), ink(tint, 0)] as CFArray,
             locations: [0, 0.5, 1]
         ) else { return }
         context.saveGState()
@@ -283,7 +516,7 @@ private struct Canvas {
 
     /// A conifer: a short trunk and tiers of branches, optionally with snow lying on them.
     private mutating func pine(x: CGFloat, ground: CGFloat, size: CGFloat, _ tint: Tint, snow: Tint? = nil) {
-        context.setFillColor(tint.brightened(0.6).color())
+        context.setFillColor(ink(tint.brightened(0.6)))
         context.fill(CGRect(x: x - size * 0.03, y: ground - size * 0.02, width: size * 0.06, height: size * 0.2))
 
         let lean = size * random(-0.02, 0.02)
@@ -295,7 +528,7 @@ private struct Canvas {
             let rise = size * 0.36
             let apex = CGPoint(x: x + lean, y: bottom + rise)
 
-            context.setFillColor(tint.brightened(0.9 + 0.06 * t).color())
+            context.setFillColor(ink(tint.brightened(0.9 + 0.06 * t)))
             context.move(to: CGPoint(x: x - span / 2, y: bottom))
             context.addLine(to: CGPoint(x: x + span / 2, y: bottom))
             context.addLine(to: apex)
@@ -304,7 +537,7 @@ private struct Canvas {
 
             if let snow {
                 // Snow lies on the side facing the light.
-                context.setFillColor(snow.color(0.92))
+                context.setFillColor(ink(snow, 0.92))
                 context.move(to: apex)
                 context.addLine(to: CGPoint(x: x - span * 0.4, y: bottom + rise * 0.14))
                 context.addLine(to: CGPoint(x: x - span * 0.05, y: bottom + rise * 0.3))
@@ -317,7 +550,7 @@ private struct Canvas {
 
     /// A broadleaf tree: a trunk and a crown dabbed on in three tones, darkest underneath.
     private mutating func broadleaf(x: CGFloat, ground: CGFloat, size: CGFloat, trunk: Tint, tones: [Tint]) {
-        context.setFillColor(trunk.color())
+        context.setFillColor(ink(trunk))
         context.move(to: CGPoint(x: x - size * 0.035, y: ground - size * 0.02))
         context.addLine(to: CGPoint(x: x + size * 0.035, y: ground - size * 0.02))
         context.addLine(to: CGPoint(x: x + size * 0.014, y: ground + size * 0.56))
@@ -325,7 +558,7 @@ private struct Canvas {
         context.closePath()
         context.fillPath()
 
-        context.setStrokeColor(trunk.color())
+        context.setStrokeColor(ink(trunk))
         context.setLineCap(.round)
         context.setLineWidth(size * 0.02)
         for side: CGFloat in [-1, 1] {
@@ -345,7 +578,7 @@ private struct Canvas {
             // Lower dabs are in shade, upper-left ones catch the light.
             let lit = (dab.y + 0.75) / 1.65 - dab.x * 0.12
             let tone = tones[min(max(Int(lit * CGFloat(tones.count)), 0), tones.count - 1)]
-            context.setFillColor(tone.color(0.94))
+            context.setFillColor(ink(tone, 0.94))
             context.fillEllipse(in: CGRect(x: position.x - radius, y: position.y - radius, width: radius * 2, height: radius * 2))
         }
     }
@@ -357,7 +590,7 @@ private struct Canvas {
             let top = ridge.height(at: x)
             let y = top * pow(random(0, 1), 0.7)
             let fleck = random(size.lowerBound, size.upperBound) * unit * (1.3 - y / max(top, 1) * 0.6)
-            context.setFillColor(tints[Int(random(0, CGFloat(tints.count) - 0.001))].color(alpha * random(0.6, 1)))
+            context.setFillColor(ink(tints[Int(random(0, CGFloat(tints.count) - 0.001))], alpha * random(0.6, 1)))
             context.fillEllipse(in: CGRect(x: x, y: y, width: fleck * random(1, 1.8), height: fleck))
         }
     }
@@ -374,7 +607,7 @@ private struct Canvas {
             let y = random(0, 1) * height
             let length = random(30, 110) * unit
             let angle = random(-0.22, 0.22)
-            context.setStrokeColor((random(0, 1) < 0.5 ? Tint.white : Tint.black).color(random(0.006, 0.022)))
+            context.setStrokeColor(ink(random(0, 1) < 0.5 ? Tint.white : Tint.black, random(0.006, 0.022)))
             context.setLineWidth(random(3, 9) * unit)
             context.move(to: CGPoint(x: x, y: y))
             context.addLine(to: CGPoint(x: x + cos(angle) * length, y: y + sin(angle) * length))
@@ -382,13 +615,13 @@ private struct Canvas {
         }
         for _ in 0..<(marks * 3) {
             let speck = random(0.8, 1.8) * unit
-            context.setFillColor((random(0, 1) < 0.5 ? Tint.white : Tint.black).color(random(0.01, 0.03)))
+            context.setFillColor(ink(random(0, 1) < 0.5 ? Tint.white : Tint.black, random(0.01, 0.03)))
             context.fill(CGRect(x: random(0, 1) * width, y: random(0, 1) * height, width: speck, height: speck))
         }
 
         if let vignette = CGGradient(
             colorsSpace: colorSpace,
-            colors: [Tint.black.color(0), Tint.black.color(0), Tint.black.color(0.2)] as CFArray,
+            colors: [ink(Tint.black, 0), ink(Tint.black, 0), ink(Tint.black, 0.2)] as CFArray,
             locations: [0, 0.6, 1]
         ) {
             let center = CGPoint(x: width / 2, y: height / 2)
@@ -405,7 +638,7 @@ private struct Canvas {
     /// Winter: a low pale sun over blue mountains, snowfields and snow-laden pines.
     mutating func paintWinter() {
         sky([(0, Tint(0.90, 0.92, 0.96)), (0.38, Tint(0.86, 0.90, 0.96)), (0.66, Tint(0.60, 0.73, 0.90)), (1, Tint(0.32, 0.47, 0.72))])
-        disc(0.70, 0.60, radius: 0.028, Tint(1, 0.98, 0.93), halo: Tint(1, 0.94, 0.84), haloAlpha: 0.55)
+        sun(0.70, 0.60, radius: 0.028, Tint(1, 0.98, 0.93), halo: Tint(1, 0.94, 0.84), haloAlpha: 0.55)
         cloud(0.22, 0.80, span: 0.26, .white, 0.34)
         cloud(0.52, 0.88, span: 0.2, .white, 0.26)
         cloud(0.88, 0.76, span: 0.22, .white, 0.3)
@@ -430,7 +663,7 @@ private struct Canvas {
 
     /// Rain: heavy cloud over misty green hills and a grey lake.
     mutating func paintRain() {
-        sky([(0, Tint(0.60, 0.66, 0.70)), (0.42, Tint(0.64, 0.69, 0.72)), (0.7, Tint(0.42, 0.48, 0.56)), (1, Tint(0.26, 0.31, 0.40))])
+        sky([(0, Tint(0.60, 0.66, 0.70)), (0.42, Tint(0.64, 0.69, 0.72)), (0.7, Tint(0.42, 0.48, 0.56)), (1, Tint(0.26, 0.31, 0.40))], open: false)
         // A paler patch where the cloud is thinner.
         glow(0.36, 0.52, radius: 0.34, Tint(0.92, 0.92, 0.84), 0.4, squash: 0.5)
         for row in 0..<3 {
@@ -463,7 +696,7 @@ private struct Canvas {
         context.clip(to: CGRect(x: 0, y: 0, width: width, height: waterline * height))
         if let water = CGGradient(
             colorsSpace: colorSpace,
-            colors: [Tint(0.36, 0.44, 0.50).color(), Tint(0.50, 0.58, 0.63).color(), Tint(0.30, 0.39, 0.42).color()] as CFArray,
+            colors: [ink(Tint(0.36, 0.44, 0.50)), ink(Tint(0.50, 0.58, 0.63)), ink(Tint(0.30, 0.39, 0.42))] as CFArray,
             locations: [0, 0.7, 1]
         ) {
             context.drawLinearGradient(water, start: .zero, end: CGPoint(x: 0, y: waterline * height), options: [])
@@ -472,7 +705,7 @@ private struct Canvas {
         for _ in 0..<150 {
             let y = pow(random(0, 1), 1.3) * waterline * height
             let x = random(-0.05, 1) * width
-            context.setStrokeColor(Tint(0.86, 0.90, 0.93).color(random(0.08, 0.3)))
+            context.setStrokeColor(ink(Tint(0.86, 0.90, 0.93), random(0.08, 0.3)))
             context.setLineWidth(random(1.2, 3.4) * unit)
             context.move(to: CGPoint(x: x, y: y))
             context.addLine(to: CGPoint(x: x + random(30, 170) * unit, y: y))
@@ -486,7 +719,7 @@ private struct Canvas {
         for _ in 0..<170 {
             let x = random(0, 1) * width
             let foot = bank.height(at: x) - 6 * unit
-            context.setStrokeColor(Tint(0.14, 0.24, 0.20).mixed(with: Tint(0.36, 0.44, 0.30), random(0, 1)).color(0.9))
+            context.setStrokeColor(ink(Tint(0.14, 0.24, 0.20).mixed(with: Tint(0.36, 0.44, 0.30), random(0, 1)), 0.9))
             context.setLineWidth(random(1.6, 3.2) * unit)
             context.move(to: CGPoint(x: x, y: foot))
             context.addQuadCurve(
@@ -499,7 +732,7 @@ private struct Canvas {
 
     /// Hail: a slate storm sky with a pale break low down, dark fells, and a moor whitened with hailstones.
     mutating func paintHail() {
-        sky([(0, Tint(0.80, 0.80, 0.74)), (0.34, Tint(0.66, 0.70, 0.72)), (0.62, Tint(0.33, 0.39, 0.49)), (1, Tint(0.14, 0.17, 0.26))])
+        sky([(0, Tint(0.80, 0.80, 0.74)), (0.34, Tint(0.66, 0.70, 0.72)), (0.62, Tint(0.33, 0.39, 0.49)), (1, Tint(0.14, 0.17, 0.26))], open: false)
         // Where the storm has not reached yet, the light still gets in under the cloud.
         glow(0.68, 0.43, radius: 0.36, Tint(1, 0.94, 0.78), 0.55, squash: 0.36)
         for row in 0..<4 {
@@ -533,7 +766,7 @@ private struct Canvas {
     /// Autumn: a low golden sun, hazy purple hills, and woods in orange, red and gold.
     mutating func paintAutumn() {
         sky([(0, Tint(0.99, 0.88, 0.64)), (0.36, Tint(0.99, 0.84, 0.60)), (0.62, Tint(0.94, 0.68, 0.52)), (1, Tint(0.50, 0.56, 0.78))])
-        disc(0.30, 0.50, radius: 0.034, Tint(1, 0.96, 0.80), halo: Tint(1, 0.82, 0.48), haloAlpha: 0.7)
+        sun(0.30, 0.50, radius: 0.034, Tint(1, 0.96, 0.80), halo: Tint(1, 0.82, 0.48), haloAlpha: 0.7)
         cloud(0.62, 0.80, span: 0.3, Tint(1, 0.86, 0.74), 0.5)
         cloud(0.14, 0.88, span: 0.22, Tint(1, 0.84, 0.76), 0.4)
         cloud(0.90, 0.70, span: 0.2, Tint(1, 0.88, 0.72), 0.42)
@@ -567,6 +800,7 @@ private struct Canvas {
     mutating func paintSpring() {
         sky([(0, Tint(0.99, 0.92, 0.93)), (0.36, Tint(0.97, 0.92, 0.95)), (0.64, Tint(0.76, 0.88, 0.98)), (1, Tint(0.48, 0.70, 0.94))])
         glow(0.74, 0.62, radius: 0.3, Tint(1, 0.97, 0.88), 0.55)
+        sunBehindHaze(0.74, 0.76, radius: 0.028)
         cloud(0.24, 0.80, span: 0.3, .white, 0.62)
         cloud(0.60, 0.90, span: 0.24, .white, 0.5)
         cloud(0.86, 0.74, span: 0.28, .white, 0.58)
@@ -608,6 +842,8 @@ private struct Canvas {
         glow(0.58, 0.78, radius: 0.7, Tint(0.42, 0.44, 0.78), 0.20, squash: 0.26)
         glow(0.30, 0.66, radius: 0.5, Tint(0.52, 0.40, 0.70), 0.12, squash: 0.3)
         stars(count: 1100, above: 0.30)
+        // Painted for a particular night, it has that night's moon; left to itself it is moonless.
+        if moon != nil { moonDisc(0.84, 0.86, radius: 0.02) }
         // The last of the dusk behind the mountains.
         glow(0.24, 0.30, radius: 0.55, Tint(0.36, 0.62, 0.78), 0.26, squash: 0.3)
 
@@ -626,13 +862,131 @@ private struct Canvas {
         }
     }
 
+    /// Fog: pale hills going back one behind another into the grey, a white sun, and pines
+    /// standing up out of the mist.
+    mutating func paintFog() {
+        sky([(0, Tint(0.86, 0.87, 0.86)), (0.4, Tint(0.84, 0.86, 0.87)), (0.75, Tint(0.76, 0.80, 0.83)), (1, Tint(0.66, 0.71, 0.76))], open: false)
+        sun(0.62, 0.66, radius: 0.026, Tint(1, 0.99, 0.95), halo: Tint(1, 0.97, 0.88), haloAlpha: 0.5)
+
+        hills(base: 0.47, rise: 0.12, top: Tint(0.74, 0.78, 0.80), bottom: Tint(0.82, 0.85, 0.86), marks: 10)
+        mist(at: 0.40, depth: 0.09, Tint(0.92, 0.93, 0.93), 0.75)
+        let far = hills(base: 0.36, rise: 0.07, top: Tint(0.60, 0.67, 0.69), bottom: Tint(0.78, 0.82, 0.83), marks: 12)
+        for _ in 0..<26 {
+            let x = random(0, 1) * width
+            pine(x: x, ground: far.height(at: x) - 4 * unit, size: random(40, 80) * unit, Tint(0.46, 0.54, 0.56))
+        }
+        mist(at: 0.31, depth: 0.08, Tint(0.93, 0.94, 0.94), 0.8)
+        let middle = hills(base: 0.25, rise: 0.05, top: Tint(0.44, 0.53, 0.54), bottom: Tint(0.68, 0.74, 0.75), marks: 14)
+        for _ in 0..<18 {
+            let x = random(0, 1) * width
+            pine(x: x, ground: middle.height(at: x) - 5 * unit, size: random(70, 130) * unit, Tint(0.30, 0.40, 0.42))
+        }
+        mist(at: 0.20, depth: 0.08, Tint(0.94, 0.95, 0.95), 0.8)
+        let near = hills(base: 0.10, rise: 0.035, top: Tint(0.30, 0.39, 0.38), bottom: Tint(0.20, 0.27, 0.27), marks: 16)
+        for x in [0.07, 0.15, 0.84, 0.93] as [CGFloat] {
+            let place = (x + random(-0.012, 0.012)) * width
+            pine(x: place, ground: near.height(at: place) - 6 * unit, size: random(190, 280) * unit, Tint(0.16, 0.24, 0.25))
+        }
+        mist(at: 0.08, depth: 0.07, Tint(0.95, 0.96, 0.96), 0.5)
+    }
+
+    /// A clear day: a high blue sky with the sun in it, far blue hills, green woods, and
+    /// meadows full of flowers.
+    mutating func paintClear() {
+        sky([(0, Tint(0.80, 0.90, 0.98)), (0.36, Tint(0.66, 0.84, 0.98)), (0.68, Tint(0.36, 0.62, 0.94)), (1, Tint(0.16, 0.40, 0.82))])
+        sun(0.72, 0.78, radius: 0.032, Tint(1, 0.99, 0.90), halo: Tint(1, 0.95, 0.72), haloAlpha: 0.6)
+        cloud(0.18, 0.70, span: 0.16, .white, 0.5)
+        cloud(0.46, 0.60, span: 0.12, .white, 0.4)
+
+        hills(base: 0.45, rise: 0.12, jagged: true, top: Tint(0.50, 0.64, 0.86), bottom: Tint(0.66, 0.78, 0.92))
+        mist(at: 0.37, depth: 0.05, Tint(0.90, 0.95, 1), 0.3)
+        let woods = hills(base: 0.33, rise: 0.06, top: Tint(0.30, 0.56, 0.36), bottom: Tint(0.46, 0.70, 0.44))
+        let greens: [[Tint]] = [
+            [Tint(0.14, 0.38, 0.22), Tint(0.24, 0.52, 0.28), Tint(0.42, 0.68, 0.36)],
+            [Tint(0.18, 0.42, 0.20), Tint(0.32, 0.58, 0.26), Tint(0.54, 0.74, 0.36)],
+        ]
+        for index in 0..<42 {
+            let x = random(0, 1) * width
+            if index % 4 == 0 {
+                pine(x: x, ground: woods.height(at: x) - 4 * unit, size: random(46, 84) * unit, Tint(0.12, 0.34, 0.24))
+            } else {
+                broadleaf(x: x, ground: woods.height(at: x) - 4 * unit, size: random(44, 80) * unit,
+                          trunk: Tint(0.28, 0.20, 0.14), tones: greens[index % greens.count])
+            }
+        }
+
+        let meadow = hills(base: 0.20, rise: 0.05, top: Tint(0.56, 0.78, 0.34), bottom: Tint(0.40, 0.64, 0.30))
+        flecks(count: 320, below: meadow, tints: [Tint(1, 0.88, 0.32), .white, Tint(0.94, 0.38, 0.32)], size: 1.8...3.6, alpha: 0.8)
+        for (index, x) in ([0.06, 0.15, 0.86, 0.94] as [CGFloat]).enumerated() {
+            let place = (x + random(-0.012, 0.012)) * width
+            broadleaf(x: place, ground: meadow.height(at: place) - 8 * unit, size: random(220, 300) * unit,
+                      trunk: Tint(0.26, 0.18, 0.12), tones: greens[index % greens.count])
+        }
+        let lawn = hills(base: 0.09, rise: 0.028, top: Tint(0.50, 0.76, 0.32), bottom: Tint(0.30, 0.54, 0.26), marks: 18)
+        flecks(count: 560, below: lawn,
+               tints: [Tint(1, 0.86, 0.30), .white, Tint(0.94, 0.36, 0.30), Tint(0.62, 0.52, 0.92)], size: 2...4.8, alpha: 0.9)
+    }
+
+    /// Northern lights: green and violet curtains over snowy fells and a frozen lake, with the
+    /// stars out and the moon off to one side.
+    mutating func paintAurora() {
+        sky([(0, Tint(0.10, 0.22, 0.30)), (0.25, Tint(0.05, 0.12, 0.24)), (0.6, Tint(0.02, 0.05, 0.16)), (1, Tint(0.01, 0.02, 0.09))])
+        stars(count: 760, above: 0.3)
+        moonDisc(0.12, 0.88, radius: 0.02)
+        curtain(from: -0.04, to: 0.72, at: 0.56, reach: 0.34, low: Tint(0.30, 1, 0.60), high: Tint(0.42, 0.50, 1), strength: 0.5)
+        curtain(from: 0.30, to: 1.04, at: 0.64, reach: 0.30, low: Tint(0.30, 0.95, 0.80), high: Tint(0.80, 0.42, 0.95), strength: 0.42)
+        curtain(from: 0.12, to: 0.90, at: 0.50, reach: 0.22, low: Tint(0.45, 1, 0.55), high: Tint(0.36, 0.72, 1), strength: 0.36)
+        // Their light low in the sky, behind the fells.
+        glow(0.5, 0.44, radius: 0.62, Tint(0.24, 0.90, 0.62), 0.14, squash: 0.3)
+
+        hills(base: 0.42, rise: 0.17, jagged: true, top: Tint(0.30, 0.48, 0.56), bottom: Tint(0.08, 0.14, 0.26))
+        mist(at: 0.32, depth: 0.06, Tint(0.30, 0.70, 0.60), 0.16)
+        let fell = hills(base: 0.30, rise: 0.08, top: Tint(0.16, 0.28, 0.38), bottom: Tint(0.06, 0.10, 0.20))
+        for _ in 0..<44 {
+            let x = random(0, 1) * width
+            pine(x: x, ground: fell.height(at: x) - 4 * unit, size: random(44, 96) * unit, Tint(0.03, 0.07, 0.12))
+        }
+
+        // The frozen lake, with the lights lying in it.
+        let shore = hills(base: 0.2, rise: 0.012, top: Tint(0.05, 0.09, 0.16), bottom: Tint(0.04, 0.08, 0.14), marks: 6)
+        let waterline = (shore.heights.min() ?? 0) / height - 0.016
+        context.saveGState()
+        context.clip(to: CGRect(x: 0, y: 0, width: width, height: waterline * height))
+        if let ice = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [ink(Tint(0.08, 0.16, 0.26)), ink(Tint(0.10, 0.30, 0.34)), ink(Tint(0.06, 0.14, 0.22))] as CFArray,
+            locations: [0, 0.7, 1]
+        ) {
+            context.drawLinearGradient(ice, start: .zero, end: CGPoint(x: 0, y: waterline * height), options: [])
+        }
+        context.setLineCap(.round)
+        for _ in 0..<130 {
+            let y = pow(random(0, 1), 1.2) * waterline * height
+            let x = random(-0.05, 1) * width
+            context.setStrokeColor(ink(Tint(0.34, 0.95, 0.66).mixed(with: Tint(0.62, 0.50, 0.96), random(0, 1)), random(0.06, 0.22)))
+            context.setLineWidth(random(1.2, 3.6) * unit)
+            context.move(to: CGPoint(x: x, y: y))
+            context.addLine(to: CGPoint(x: x + random(40, 200) * unit, y: y))
+            context.strokePath()
+        }
+        context.restoreGState()
+
+        // The near bank, deep in snow that takes a little of the green.
+        let bank = hills(base: 0.07, rise: 0.03, top: Tint(0.38, 0.56, 0.62), bottom: Tint(0.12, 0.18, 0.32), marks: 14)
+        for x in [0.05, 0.12, 0.88, 0.95] as [CGFloat] {
+            let place = (x + random(-0.012, 0.012)) * width
+            pine(x: place, ground: bank.height(at: place) - 6 * unit, size: random(150, 230) * unit,
+                 Tint(0.02, 0.05, 0.10), snow: Tint(0.50, 0.70, 0.74))
+        }
+    }
+
     /// Night: a moon and stars over dark woods and a meadow, with a little warm light low down.
     mutating func paintNight() {
         sky([(0, Tint(0.10, 0.19, 0.31)), (0.34, Tint(0.08, 0.15, 0.28)), (0.66, Tint(0.04, 0.08, 0.19)), (1, Tint(0.02, 0.04, 0.11))])
         // A faint band of light across the sky.
         glow(0.4, 0.72, radius: 0.6, Tint(0.36, 0.44, 0.70), 0.16, squash: 0.32)
         stars(count: 520, above: 0.34)
-        disc(0.77, 0.80, radius: 0.03, Tint(0.98, 0.97, 0.90), halo: Tint(0.74, 0.82, 1), haloAlpha: 0.34)
+        moonDisc(0.77, 0.80, radius: 0.03)
         cloud(0.30, 0.62, span: 0.3, Tint(0.30, 0.38, 0.56), 0.22)
         cloud(0.66, 0.56, span: 0.24, Tint(0.28, 0.36, 0.54), 0.18)
 
@@ -661,7 +1015,7 @@ private struct Canvas {
         for _ in 0..<260 {
             let x = random(0, 1) * width
             let foot = grass.height(at: x) - 5 * unit
-            context.setStrokeColor(Tint(0.04, 0.12, 0.10).mixed(with: Tint(0.12, 0.26, 0.18), random(0, 1)).color(0.9))
+            context.setStrokeColor(ink(Tint(0.04, 0.12, 0.10).mixed(with: Tint(0.12, 0.26, 0.18), random(0, 1)), 0.9))
             context.setLineWidth(random(1.4, 2.8) * unit)
             context.move(to: CGPoint(x: x, y: foot))
             context.addQuadCurve(

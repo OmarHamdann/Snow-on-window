@@ -227,6 +227,41 @@ struct GroundPuddleTests {
         #expect(!puddles.isEmpty)
     }
 
+    @Test func aPuddleThatFillsOrDriesALittleAtATimeIsStillSeenToChange() throws {
+        var puddles = GroundPuddles(width: width, seed: 4)
+        let hollow = try #require(puddles.hollows.first)
+        // Whoever draws the puddles draws them afresh when the revision changes, and not
+        // otherwise. So what is on the screen is the width as it was at the last change.
+        var revision = puddles.revision
+        var drawn: CGFloat = 0
+        var worst: CGFloat = 0
+        func look(_ puddles: GroundPuddles) {
+            if puddles.revision != revision {
+                revision = puddles.revision
+                drawn = puddles.hollows[0].shownHalfWidth
+            }
+            worst = max(worst, abs(puddles.hollows[0].shownHalfWidth - drawn))
+        }
+        // Rain: thousands of drops, none of which widens it by as much as could be seen.
+        for _ in 0..<4000 {
+            puddles.add(hollow.capacity / 4000, at: hollow.center)
+            look(puddles)
+        }
+        #expect(isClose(puddles.hollows[0].fill, 1))
+        #expect(worst <= 0.2501, "drawn \(worst) points out while filling")
+        #expect(abs(drawn - hollow.halfWidth) <= 0.2501)
+
+        // And drying, as slowly.
+        worst = 0
+        for _ in 0..<4000 {
+            puddles.dry(byShare: 1.0 / 3900)
+            look(puddles)
+        }
+        #expect(puddles.isEmpty)
+        #expect(worst <= 0.2501, "drawn \(worst) points out while drying")
+        #expect(drawn == 0)
+    }
+
     @Test func withTheDockAlongTheBottomEachStripBesideItHasAHollowOfItsOwn() {
         // What is left of the ground on a 1470-point screen with the Dock in the middle.
         let strips: [ClosedRange<CGFloat>] = [0...113, 1356...1470]

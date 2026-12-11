@@ -35,6 +35,8 @@ final class RainEffect: EffectEngine {
     private let boltLayer = CAShapeLayer()
     /// When the next lightning is due, on the layer's clock.
     private var nextLightning: CFTimeInterval?
+    /// Called as each stroke of lightning is shown, for the thunder that follows it.
+    var onLightning: (() -> Void)?
     private var strikes = 0
     /// When the rain started, on the layer's clock: squalls keep time from here.
     private var startedAt: CFTimeInterval?
@@ -67,6 +69,35 @@ final class RainEffect: EffectEngine {
     private var lastPuddleBuild: CGFloat = -1
     private let puddleImage = Artwork.puddle()
     private let frozenPuddleImage = Artwork.puddle(frozen: true)
+
+    /// A paper boat on a puddle.
+    private struct Boat {
+        /// Where it floats: this is what sails.
+        let carrier: CALayer
+        /// Its picture, which rocks on the water.
+        let hull: CALayer
+        /// The middle of its puddle, by which the puddle is known again.
+        let center: CGFloat
+        /// Where it is bound for, from the middle of its puddle.
+        var x: CGFloat
+        var legEnds: CFTimeInterval
+        var nextDrift: CFTimeInterval
+        var nudgedAt: CFTimeInterval = -10
+        /// Held fast in ice.
+        var isStuck = false
+        /// When it will have gone, once it has run aground.
+        var goneAt: CFTimeInterval?
+    }
+
+    /// Inside the puddles' own layer, so that whatever fades them fades the boats too.
+    private let boatLayer = CALayer()
+    private var boats: [Int: Boat] = [:]
+    private let boatImage = Artwork.paperBoat()
+    private var boatPointer: CGPoint?
+    private var boatGenerator = SystemRandomNumberGenerator()
+    private(set) var boatsLaunched = 0
+    /// No more than this many on one screen.
+    private static let boatLimit = 3
     /// Whether the water is drawn as ice.
     private var looksFrozen = false
     /// Where each lane of rain ends, on which edge, and how many drops a second come down it.
@@ -104,6 +135,11 @@ final class RainEffect: EffectEngine {
             sublayer.actions = CALayer.noImplicitAnimations
             sublayer.frame = CGRect(origin: .zero, size: size)
         }
+        boatLayer.actions = CALayer.noImplicitAnimations
+        boatLayer.frame = CGRect(origin: .zero, size: size)
+        // Above the puddles themselves, which are added under it as they form.
+        boatLayer.zPosition = 1
+        puddleLayer.addSublayer(boatLayer)
         // Water lies under the rain that is falling on it; drips fall in front of both.
         layer.addSublayer(puddleLayer)
         layer.addSublayer(filmLayer)
@@ -208,6 +244,8 @@ final class RainEffect: EffectEngine {
                 sublayer.frame = CGRect(origin: .zero, size: size)
             }
         }
+        removeBoats()
+        CALayer.withoutAnimation { boatLayer.frame = CGRect(origin: .zero, size: size) }
         sync()
         shownPuddles = -1
         syncWater()
@@ -249,6 +287,7 @@ final class RainEffect: EffectEngine {
         refreshLanes()
         catchUpWater()
         syncWater()
+        syncBoats()
 
         if options.lightning {
             let now = clock.now
@@ -270,6 +309,7 @@ final class RainEffect: EffectEngine {
         // Left out for anyone who has asked macOS to reduce motion; sudden flashes are what that is for.
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         strikes += 1
+        onLightning?()
         let now = clock.now
         let flicker: [NSNumber] = [0, 0.06, 0.3, 0.42, 1]
 
@@ -336,6 +376,7 @@ final class RainEffect: EffectEngine {
         removeRain()
         water.reset()
         drips.reset()
+        removeBoats()
         CALayer.withoutAnimation {
             for shape in filmShapes.values { shape.container.removeFromSuperlayer() }
             for shape in puddleShapes { shape.removeFromSuperlayer() }
@@ -386,6 +427,7 @@ final class RainEffect: EffectEngine {
         return "drops=\(streaks.count)/\(field.targetCount) splashing=\(splashing) surfaces=\(field.surfaces.count) "
             + "lightning=\(strikes) slant=\(Int(field.slant)) gust=\(Int(gust)) "
             + "water=\(Int(water.totalFilmArea)) puddles=\(Int(water.puddles.totalVolume)) "
+            + (boats.isEmpty ? "" : "boats=\(boats.count) ")
             + "drips=\(drips.count(at: clock.now))" + state
     }
 
@@ -407,6 +449,14 @@ final class RainEffect: EffectEngine {
         if !showing.isEmpty {
             let widths = showing.map { "\(Int($0.center))±\(Int($0.shownHalfWidth))" }.joined(separator: " ")
             lines.append("puddles: \(widths)")
+        }
+        if !boats.isEmpty {
+            let places = boats.sorted { $0.key < $1.key }.map { _, boat -> String in
+                let shown = (boat.carrier.presentation() ?? boat.carrier).position
+                let state = boat.goneAt != nil ? " aground" : (boat.isStuck ? " stuck" : "")
+                return "\(Int(shown.x)),\(Int(shown.y)) bound for \(Int(boat.center + boat.x))\(state)"
+            }
+            lines.append("boats: " + places.joined(separator: " | "))
         }
         return lines
     }
@@ -733,6 +783,8 @@ final class RainEffect: EffectEngine {
                 context.draw(image, in: shape.frame)
             }
         }
+        context.setAlpha(1)
+        LayerPainter.draw(boatLayer, in: context, fade: puddlesShown)
         let filmsShown = CGFloat((filmLayer.presentation() ?? filmLayer).opacity)
         context.setAlpha(filmsShown)
         for shape in filmShapes.values {
@@ -823,7 +875,8 @@ final class RainEffect: EffectEngine {
     }
 
     var isSpent: Bool {
-        aftermath != nil && streaks.isEmpty && water.isDry && drips.count(at: clock.now) == 0
+        // A boat left aground is still to be seen for a little while after its puddle has gone.
+        aftermath != nil && streaks.isEmpty && water.isDry && drips.count(at: clock.now) == 0 && boats.isEmpty
     }
 
     /// Ice that was fading is in full view again.
@@ -842,6 +895,7 @@ final class RainEffect: EffectEngine {
         }
         catchUpWater()
         syncWater()
+        syncBoats()
 
         if let goes = iceGoesAt, water.time >= goes {
             // Its time is up: by now the snow has had a minute to cover it, and it fades.
@@ -866,9 +920,232 @@ final class RainEffect: EffectEngine {
                 for shape in puddleShapes { shape.isHidden = true }
             }
             filmShapes.removeAll()
+            removeBoats()
             shownPuddles = water.puddles.revision
             restoreWaterLayers()
         }
+    }
+
+    // MARK: - Paper boats
+
+    func pointerMoved(to point: CGPoint?) {
+        boatPointer = point
+    }
+
+    /// How high on the screen a boat floats on a puddle: the middle of the oval the puddle is drawn as.
+    private static func waterline(of hollow: GroundPuddles.Hollow, ground: CGFloat) -> CGFloat {
+        guard let frame = puddleFrame(of: hollow, ground: ground) else { return ground + 2 }
+        return frame.midY - 0.5
+    }
+
+    /// Brings the boats in line with the water: sets one on a puddle that has grown wide enough
+    /// to float it, sends each on its next leg when it has finished the last, and leaves it
+    /// aground when its puddle dries from under it.
+    private func syncBoats() {
+        let hollows = water.puddles.hollows
+        guard !boats.isEmpty || (options.paperBoats && aftermath == nil && !hollows.isEmpty) else { return }
+        let now = clock.now
+        let ground = water.surfaces.first { $0.owner == .ground }?.y ?? 0
+        let blowing = wind + Double(gust / Self.fullWind)
+        // The widest puddle always has one, and of the others about every second one.
+        let widest = hollows.indices.max { hollows[$0].halfWidth < hollows[$1].halfWidth }
+
+        // A boat whose puddle is no longer where it was goes with it.
+        for (index, boat) in boats where index >= hollows.count || abs(hollows[index].center - boat.center) > 0.5 {
+            CALayer.withoutAnimation { boat.carrier.removeFromSuperlayer() }
+            boats[index] = nil
+        }
+        for (index, hollow) in hollows.enumerated() {
+            let half = hollow.shownHalfWidth
+            let room = options.paperBoats ? PaperBoat.room(onWaterOfHalfWidth: half) : nil
+            guard var boat = boats[index] else {
+                let isChosen = index == widest || Int(hollow.center) % 2 == 0
+                if isChosen, let room, aftermath == nil, !looksFrozen, boats.count < Self.boatLimit,
+                   half >= PaperBoat.leastWater + 3 {
+                    boats[index] = launchBoat(on: hollow, room: room, ground: ground, at: now)
+                }
+                continue
+            }
+            if let gone = boat.goneAt {
+                if now >= gone {
+                    CALayer.withoutAnimation { boat.carrier.removeFromSuperlayer() }
+                    boats[index] = nil
+                }
+                continue
+            }
+            guard let room else {
+                beach(&boat, quickly: !options.paperBoats, at: now)
+                boats[index] = boat
+                continue
+            }
+            let waterline = Self.waterline(of: hollow, ground: ground)
+            if abs(boat.carrier.position.y - waterline) > 0.2 {
+                CALayer.withoutAnimation { boat.carrier.position.y = waterline }
+            }
+            if looksFrozen != boat.isStuck { setStuck(&boat, looksFrozen, at: now) }
+            if !boat.isStuck {
+                let x = currentPlace(of: boat)
+                var leg: PaperBoat.Leg?
+                if let pointer = boatPointer, pointer.y < ground + 46, now >= boat.nudgedAt + 0.5,
+                   let push = PaperBoat.nudge(from: x, pointerAt: pointer.x - hollow.center, room: room) {
+                    leg = push
+                    boat.nudgedAt = now
+                } else if abs(boat.x) > room + 0.5 {
+                    // The water has drawn in, and takes the boat with it.
+                    leg = PaperBoat.Leg(to: boat.x > 0 ? room : -room, duration: 0.8)
+                } else if now >= boat.legEnds {
+                    if abs(blowing) >= 0.05 {
+                        leg = PaperBoat.leg(from: x, room: room, wind: blowing, using: &boatGenerator)
+                    } else if now >= boat.nextDrift {
+                        leg = PaperBoat.leg(from: x, room: room, wind: 0, using: &boatGenerator)
+                        boat.nextDrift = now + (leg?.duration ?? 0) + .random(in: 1.5...5)
+                    }
+                }
+                if let leg { sail(&boat, from: x, along: leg, at: now) }
+            }
+            boats[index] = boat
+        }
+    }
+
+    /// Where a boat is at this instant, from the middle of its puddle.
+    private func currentPlace(of boat: Boat) -> CGFloat {
+        (boat.carrier.presentation() ?? boat.carrier).position.x - boat.center
+    }
+
+    private func launchBoat(
+        on hollow: GroundPuddles.Hollow, room: CGFloat, ground: CGFloat, at now: CFTimeInterval
+    ) -> Boat {
+        let size = Artwork.paperBoatSize
+        let carrier = CALayer()
+        let hull = CALayer()
+        for sublayer in [carrier, hull] { sublayer.actions = CALayer.noImplicitAnimations }
+        hull.contents = boatImage
+        hull.bounds = CGRect(origin: .zero, size: size)
+        // It rocks about the line the water comes up to.
+        hull.anchorPoint = CGPoint(x: 0.5, y: Artwork.paperBoatWaterline / size.height)
+        carrier.addSublayer(hull)
+        let x = CGFloat.random(in: -room...room, using: &boatGenerator) * 0.5
+        CALayer.withoutAnimation {
+            carrier.position = CGPoint(x: hollow.center + x, y: Self.waterline(of: hollow, ground: ground))
+            boatLayer.addSublayer(carrier)
+        }
+        // Set down on the water from just above it.
+        let lower = CABasicAnimation(keyPath: "transform.translation.y")
+        lower.fromValue = 22
+        lower.toValue = 0
+        lower.duration = 0.45
+        lower.beginTime = now
+        lower.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        carrier.add(lower, forKey: "launch")
+        let appear = CABasicAnimation(keyPath: "opacity")
+        appear.fromValue = 0
+        appear.toValue = 1
+        appear.duration = 0.3
+        appear.beginTime = now
+        carrier.add(appear, forKey: "appear")
+        rock(hull)
+        boatsLaunched += 1
+        return Boat(
+            carrier: carrier, hull: hull, center: hollow.center, x: x,
+            legEnds: now + 1.2, nextDrift: now + .random(in: 1.5...4)
+        )
+    }
+
+    /// A boat on water is never quite still.
+    private func rock(_ hull: CALayer) {
+        let slow = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20)
+        let roll = CABasicAnimation(keyPath: "transform.rotation.z")
+        roll.fromValue = -0.07
+        roll.toValue = 0.07
+        roll.duration = 1.3
+        roll.autoreverses = true
+        roll.repeatCount = .infinity
+        roll.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        roll.preferredFrameRateRange = slow
+        hull.add(roll, forKey: "roll")
+        let heave = CABasicAnimation(keyPath: "transform.translation.y")
+        heave.fromValue = -0.6
+        heave.toValue = 0.6
+        heave.duration = 0.85
+        heave.autoreverses = true
+        heave.repeatCount = .infinity
+        heave.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        heave.preferredFrameRateRange = slow
+        hull.add(heave, forKey: "heave")
+    }
+
+    /// Sends a boat on one leg, from where it is at this instant.
+    private func sail(_ boat: inout Boat, from x: CGFloat, along leg: PaperBoat.Leg, at now: CFTimeInterval) {
+        let move = CABasicAnimation(keyPath: "position.x")
+        move.fromValue = boat.center + x
+        move.toValue = boat.center + leg.to
+        move.duration = leg.duration
+        move.beginTime = now
+        move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        move.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        CALayer.withoutAnimation { boat.carrier.position.x = boat.center + leg.to }
+        boat.carrier.add(move, forKey: "sail")
+        boat.x = leg.to
+        boat.legEnds = now + leg.duration
+    }
+
+    /// Stops a boat where it is at this instant.
+    private func halt(_ boat: inout Boat) {
+        let x = currentPlace(of: boat)
+        CALayer.withoutAnimation {
+            boat.carrier.removeAnimation(forKey: "sail")
+            boat.carrier.position.x = boat.center + x
+            boat.hull.removeAllAnimations()
+        }
+        boat.x = x
+    }
+
+    /// Ice holds a boat fast; when it is water again the boat floats as before.
+    private func setStuck(_ boat: inout Boat, _ stuck: Bool, at now: CFTimeInterval) {
+        boat.isStuck = stuck
+        if stuck {
+            halt(&boat)
+        } else {
+            rock(boat.hull)
+            boat.legEnds = now
+        }
+    }
+
+    /// There is too little water left to float in: the boat settles on the ground, leaning
+    /// over, and after a little while it is gone.
+    /// - Parameter quickly: It is simply taken away, because boats have been switched off.
+    private func beach(_ boat: inout Boat, quickly: Bool, at now: CFTimeInterval) {
+        guard boat.goneAt == nil else { return }
+        halt(&boat)
+        let lasts: CFTimeInterval = quickly ? 0.4 : 4.5
+        if !quickly {
+            let lean = CABasicAnimation(keyPath: "transform.rotation.z")
+            lean.fromValue = 0
+            lean.toValue = Bool.random(using: &boatGenerator) ? 0.3 : -0.3
+            lean.duration = 0.7
+            lean.beginTime = now
+            lean.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            lean.fillMode = .forwards
+            lean.isRemovedOnCompletion = false
+            boat.hull.add(lean, forKey: "aground")
+        }
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = quickly ? [1, 0] : [1, 1, 0]
+        fade.keyTimes = quickly ? [0, 1] : [0, 0.67, 1]
+        fade.duration = lasts
+        fade.beginTime = now
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        boat.carrier.add(fade, forKey: "leave")
+        boat.goneAt = now + lasts
+    }
+
+    private func removeBoats() {
+        guard !boats.isEmpty else { return }
+        CALayer.withoutAnimation {
+            for boat in boats.values { boat.carrier.removeFromSuperlayer() }
+        }
+        boats.removeAll()
     }
 
     // MARK: - Layers

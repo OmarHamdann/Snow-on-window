@@ -72,8 +72,9 @@ public struct SnowballField: Sendable {
         case cameToRest(ID)
         /// Two snowballs on the same edge ran into each other at `speed`.
         case bumped(ID, ID, speed: CGFloat)
-        /// Something standing was hit at `speed`, and is rocking.
-        case struck(ID, speed: CGFloat)
+        /// Something standing was hit at `speed`, and is rocking. `at` is where the middle of what
+        /// hit it was, and `velocity` what that was doing as they met.
+        case struck(ID, speed: CGFloat, at: CGPoint, velocity: CGVector)
         /// A snowball came gently down on top of a snowball or a stack and stayed there. The ball
         /// has been taken out of the field, and what it landed on is a stack one ball taller.
         case stacked(ID, onto: ID)
@@ -344,7 +345,7 @@ public struct SnowballField: Sendable {
         let height = stander.height > 0 ? (ball.center.y - stander.feet.y) / stander.height : 0.5
         stander.balance.knock(byBallOfRadius: ball.radius, velocity: meeting, atHeight: height, weight: stander.weight)
         standers[target] = stander
-        events.append(.struck(target, speed: speed))
+        events.append(.struck(target, speed: speed, at: ball.center, velocity: meeting))
 
         if ball.isFragile || speed >= ball.rules.breakingSpeed {
             removeBall(id)
@@ -435,7 +436,7 @@ public struct SnowballField: Sendable {
                     standers[target] = stander
                     ball.center.x = stander.feet.x + side * gap
                     ball.shove(at: side * closing * ball.rules.bounce)
-                    events.append(.struck(target, speed: closing))
+                    events.append(.struck(target, speed: closing, at: ball.center, velocity: ball.velocity))
                 } else {
                     // Lying against it, or set down in its way: it eases clear.
                     if closing > 0 { ball.shove(at: 0) }
@@ -533,7 +534,7 @@ public struct SnowballField: Sendable {
             let height = stander.height > 0 ? (point.y - stander.feet.y) / stander.height : 0.5
             stander.balance.knock(byBallOfRadius: radius, velocity: velocity, atHeight: height, weight: stander.weight)
             standers[id] = stander
-            return [.struck(id, speed: speed)]
+            return [.struck(id, speed: speed, at: point, velocity: velocity)]
         }
         for id in ballOrder {
             guard var ball = balls[id], !ball.isAirborne,

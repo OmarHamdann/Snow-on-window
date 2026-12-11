@@ -13,6 +13,8 @@ final class PenguinFigure {
     let carrier = CALayer()
     /// How far along its edge it has gone from there.
     private let slider = CALayer()
+    /// How big it is: a chick is a grown penguin's layers at a smaller size.
+    private let sizer = CALayer()
     /// Which way it faces. The picture faces right, and this turns it round.
     private let facer = CALayer()
     private let shadow = CALayer()
@@ -22,6 +24,10 @@ final class PenguinFigure {
     private let flippers: [CALayer]
     /// The snow that settles on its head while it is out in it.
     private let cap: CALayer
+    /// Its eyes shut, laid over its open ones while it sleeps.
+    private let eyelids = CALayer()
+    /// The letter that rises from it while it sleeps.
+    private let snore = CALayer()
 
     /// How far it is turned when it lies on its belly, head first, and how far it is shifted so
     /// that its belly is on the ground and its middle stays about where it was.
@@ -35,7 +41,8 @@ final class PenguinFigure {
     /// tucked in against its front, so that it does not hang down below what it is lying on.
     private static let flatAngles: [CGFloat] = [-1.0, -0.3]
 
-    init(variant: Int) {
+    /// - Parameter isChick: Small, in grey down, and with no clothes to tell it from the others.
+    init(variant: Int, isChick: Bool = false) {
         let size = Artwork.penguinSize
         let feet = Artwork.penguinFeet
         let footing = CGPoint(x: feet.x / size.width, y: feet.y / size.height)
@@ -51,9 +58,9 @@ final class PenguinFigure {
         body.bounds = tilt.bounds
         body.anchorPoint = footing
         body.position = feet
-        body.contents = Artwork.penguin(variant: variant)
+        body.contents = isChick ? Artwork.penguinChick() : Artwork.penguin(variant: variant)
 
-        let flipperPicture = Artwork.penguinFlipper()
+        let flipperPicture = isChick ? Artwork.penguinChickFlipper() : Artwork.penguinFlipper()
         flippers = zip(Artwork.penguinShoulders, Self.restAngles).map { shoulder, angle in
             let flipper = CALayer()
             flipper.bounds = CGRect(origin: .zero, size: Artwork.penguinFlipperSize)
@@ -66,13 +73,31 @@ final class PenguinFigure {
         }
 
         // The snow on its head is part of the body, so that it rises and falls as it breathes.
-        let seat = Artwork.penguinHeadTops[abs(variant) % Artwork.penguinVariants]
+        let seat = isChick ? Artwork.penguinChickHeadTop : Artwork.penguinHeadTops[abs(variant) % Artwork.penguinVariants]
         cap = SnowCapLayer.make(width: seat.width)
         cap.position = CGPoint(x: seat.x, y: seat.y)
         body.addSublayer(cap)
 
+        eyelids.actions = CALayer.noImplicitAnimations
+        eyelids.contents = Artwork.penguinEyelids(chick: isChick)
+        eyelids.frame = body.bounds
+        eyelids.opacity = 0
+        body.addSublayer(eyelids)
+
+        snore.actions = CALayer.noImplicitAnimations
+        snore.contents = Artwork.snoreMark()
+        snore.bounds = CGRect(origin: .zero, size: Artwork.snoreSize)
+        snore.opacity = 0
+
+        sizer.actions = CALayer.noImplicitAnimations
+        if isChick {
+            sizer.setAffineTransform(CGAffineTransform(scaleX: PenguinColony.chickScale, y: PenguinColony.chickScale))
+        }
         carrier.addSublayer(slider)
-        slider.addSublayer(facer)
+        slider.addSublayer(sizer)
+        sizer.addSublayer(facer)
+        // Outside the layer that turns it round, so the letter reads the right way whichever way it faces.
+        sizer.addSublayer(snore)
         facer.addSublayer(shadow)
         facer.addSublayer(tilt)
         tilt.addSublayer(body)
@@ -251,6 +276,7 @@ final class PenguinFigure {
     func lieDown() {
         tilt.removeAnimation(forKey: "waddle")
         tilt.removeAnimation(forKey: "land")
+        tilt.removeAnimation(forKey: "shiver")
         Self.animate(tilt, "transform.rotation.z", to: Self.flatAngle, duration: 0.2, timing: .easeIn)
         Self.animate(tilt, "position.x", to: Self.flatShift.x, duration: 0.2, timing: .easeIn)
         Self.animate(tilt, "position.y", to: Self.flatShift.y, duration: 0.2, timing: .easeIn)
@@ -301,8 +327,12 @@ final class PenguinFigure {
         tilt.removeAllAnimations()
         shadow.removeAllAnimations()
         flippers.forEach { $0.removeAllAnimations() }
+        snore.removeAllAnimations()
+        eyelids.removeAllAnimations()
         CALayer.withoutAnimation {
             slider.position = .zero
+            eyelids.opacity = 0
+            tilt.setValue(1, forKeyPath: "transform.scale.y")
             tilt.setValue(0, forKeyPath: "transform.rotation.z")
             tilt.position = .zero
             shadow.setValue(1, forKeyPath: "transform.scale.x")
@@ -411,6 +441,98 @@ final class PenguinFigure {
         slider.add(coming, forKey: "comeBack")
     }
 
+    // MARK: - Indoors
+
+    /// In at the door of the igloo: smaller as it goes, and then not to be seen.
+    func goIndoors() {
+        stopTravel()
+        stopWaddle()
+        slider.removeAnimation(forKey: "outdoors")
+        let shrink = CAKeyframeAnimation(keyPath: "transform.scale")
+        shrink.values = [1, 0.7]
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.4, 1]
+        let going = CAAnimationGroup()
+        going.animations = [shrink, fade]
+        going.duration = 0.45
+        // Once in it stays out of sight, until it comes out again.
+        going.fillMode = .forwards
+        going.isRemovedOnCompletion = false
+        slider.add(going, forKey: "indoors")
+    }
+
+    /// Out at the door again.
+    func comeOutdoors() {
+        slider.removeAnimation(forKey: "indoors")
+        let grow = CAKeyframeAnimation(keyPath: "transform.scale")
+        grow.values = [0.7, 1.05, 1]
+        grow.keyTimes = [0, 0.7, 1]
+        let show = CAKeyframeAnimation(keyPath: "opacity")
+        show.values = [0, 1, 1]
+        show.keyTimes = [0, 0.4, 1]
+        let coming = CAAnimationGroup()
+        coming.animations = [grow, show]
+        coming.duration = 0.32
+        slider.add(coming, forKey: "outdoors")
+    }
+
+    // MARK: - Asleep, and cold
+
+    /// Settles down to sleep where it stands: eyes shut, head nodding, and the letter of sleep
+    /// rising from it over and over.
+    /// - Parameter facing: Which way it faces, 1 right or -1 left: the letters rise on that side.
+    func sleep(facing: CGFloat) {
+        let side: CGFloat = facing < 0 ? -1 : 1
+        Self.animate(eyelids, "opacity", to: 1, duration: 0.3)
+        Self.animate(tilt, "transform.scale.y", to: 0.93, duration: 0.7)
+        Self.animate(tilt, "transform.rotation.z", to: -0.07, duration: 0.7)
+
+        let from = CGPoint(x: side * 13, y: 52)
+        CALayer.withoutAnimation { snore.position = from }
+        let rise = CABasicAnimation(keyPath: "position")
+        rise.fromValue = NSValue(point: from)
+        rise.toValue = NSValue(point: CGPoint(x: from.x + side * 9, y: from.y + 24))
+        let show = CAKeyframeAnimation(keyPath: "opacity")
+        show.values = [0, 0.95, 0.95, 0]
+        show.keyTimes = [0, 0.2, 0.7, 1]
+        let grow = CABasicAnimation(keyPath: "transform.scale")
+        grow.fromValue = 0.5
+        grow.toValue = 1.1
+        let breath = CAAnimationGroup()
+        breath.animations = [rise, show, grow]
+        breath.duration = 2.6
+        breath.repeatCount = .infinity
+        breath.beginTime = snore.convertTime(CACurrentMediaTime(), from: nil) + 0.8
+        snore.add(breath, forKey: "snore")
+    }
+
+    /// Awake again: eyes open, head up.
+    func wakeUp() {
+        snore.removeAnimation(forKey: "snore")
+        Self.animate(eyelids, "opacity", to: 0, duration: 0.12)
+        Self.animate(tilt, "transform.scale.y", to: 1, duration: 0.25)
+        Self.animate(tilt, "transform.rotation.z", to: 0, duration: 0.25)
+    }
+
+    /// Shivers for as long as it stands in the cold wind of a blizzard.
+    func setShivering(_ shivering: Bool) {
+        guard shivering else {
+            tilt.removeAnimation(forKey: "shiver")
+            return
+        }
+        guard tilt.animation(forKey: "shiver") == nil else { return }
+        let shake = CABasicAnimation(keyPath: "transform.translation.x")
+        shake.fromValue = -0.7
+        shake.toValue = 0.7
+        shake.duration = 0.07
+        shake.autoreverses = true
+        shake.repeatCount = .infinity
+        // On top of however it is standing.
+        shake.isAdditive = true
+        tilt.add(shake, forKey: "shiver")
+    }
+
     // MARK: - Snow on its head
 
     /// Draws the snow on its head as much as there is, and leaves the system to draw it gathering.
@@ -473,19 +595,8 @@ final class PenguinFigure {
         context.setFillColor(CGColor(red: 0.16, green: 0.22, blue: 0.32, alpha: 1))
         context.fill(CGRect(origin: .zero, size: size))
         context.translateBy(x: size.width / 2, y: 12)
-        context.concatenate(facer.affineTransform())
-        // The shadow, then the bird, each where it sits.
-        for layer in [shadow, tilt] {
-            context.saveGState()
-            context.translateBy(x: layer.position.x, y: layer.position.y)
-            context.concatenate(layer.affineTransform())
-            context.translateBy(
-                x: -layer.bounds.width * layer.anchorPoint.x, y: -layer.bounds.height * layer.anchorPoint.y
-            )
-            // As it looks at this moment, part of the way through whatever change it is making.
-            (layer.presentation() ?? layer).render(in: context)
-            context.restoreGState()
-        }
+        // As it looks at this moment, part of the way through whatever change it is making.
+        LayerPainter.draw(sizer, in: context)
         return context.makeImage()
     }
 }
