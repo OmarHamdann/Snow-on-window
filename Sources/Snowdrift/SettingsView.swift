@@ -157,6 +157,16 @@ struct SettingsView: View {
                 }
             }
 
+            Toggle(isOn: model.binding(\.iceAndFrost)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L10n.text("winter.ice", "Icicles and Frost"))
+                    note(L10n.text(
+                        "winter.ice.tip",
+                        "While snow lies on a window, icicles grow along its bottom edge. Shake the window and they snap off; move it gently and they stay. In a heavy snowfall, frost creeps in from the corners of the screen."
+                    ))
+                }
+            }
+
             HStack {
                 actionButton(.buildSnowman)
                 actionButton(.rollSnowball)
@@ -207,6 +217,10 @@ struct SettingsView: View {
                 note(L10n.text(
                     "settings.penguin.note",
                     "A penguin waddles about on window tops, the Dock and the bottom of the screen. Drag it to move it, click it for a flap, and right-click to remove it. Jerk its window and it slides away on its belly. A snowball bowls it over."
+                ))
+                note(L10n.text(
+                    "settings.handover.note",
+                    "When the weather changes, what the old weather left behind stays and meets the new. Rain washes the snow away and melts snowmen down to their hats, a cold spell turns puddles to ice, and the first snow settles on fallen leaves. Snowmen grow back and penguins return when it is cold again."
                 ))
             }
         }

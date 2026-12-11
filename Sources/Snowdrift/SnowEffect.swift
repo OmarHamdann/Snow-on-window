@@ -32,8 +32,51 @@ final class SnowEffect: EffectEngine, WinterExtras {
     private var lastPloughTime: CGFloat = -1000
     var ploughsAutomatically = true
     var options = EffectOptions() {
-        didSet { if options.gusts != oldValue.gusts { applyWind() } }
+        didSet {
+            if options.gusts != oldValue.gusts { applyWind() }
+            simulation.configuration.icicles = options.ice
+        }
     }
+
+    // Ice: icicles under the windows, and frost in the corners of the screen.
+    private let iceLayer = CALayer()
+    private let frostLayer = CALayer()
+    private let drips = Drips()
+    private let powderImage = Artwork.powder()
+
+    private struct IceShape {
+        let container: CALayer
+        let shape: CAShapeLayer
+        var position = CGPoint(x: CGFloat.infinity, y: CGFloat.infinity)
+        var revision = -1
+        var disturbance = -1
+    }
+
+    private var iceShapes: [Surface.Owner: IceShape] = [:]
+    /// Things in the air for a moment that are not snow: pieces of broken icicle, puffs of
+    /// powder. Each is taken away once the simulation's clock passes `gone`.
+    private var passing: [(layer: CALayer, gone: CGFloat)] = []
+
+    private struct FrostCorner {
+        let container: CALayer
+        /// One layer for each step of its growth, nearest the corner first.
+        let bands: [CALayer]
+        var shown: [Float]
+    }
+
+    private var frostCorners: [FrostCorner] = []
+    /// How much of the frost has grown, from 0 to 1, and when it was last looked at.
+    private var frostCover: CGFloat = 0
+    private var frostSeenAt: CGFloat = 0
+    /// Frost grows out of each corner in this many steps.
+    private static let frostBands = 10
+
+    var topInset: CGFloat = 0 {
+        didSet { if topInset != oldValue { rebuildFrost() } }
+    }
+
+    /// What the weather that took over is doing to the snow: nil while it is still snowing.
+    private var aftermath: Aftermath?
 
     /// A snowman being put together: the plan, and the layers showing its three snowballs.
     private struct Building {
@@ -106,14 +149,18 @@ final class SnowEffect: EffectEngine, WinterExtras {
         dotIsShowing = Array(repeating: false, count: simulation.particles.count)
         dotIsSnowball = Array(repeating: false, count: simulation.particles.count)
 
-        for sublayer in [layer, pileLayer, dotLayer, extrasLayer] {
+        for sublayer in [layer, frostLayer, pileLayer, iceLayer, dotLayer, extrasLayer, drips.layer] {
             sublayer.actions = CALayer.noImplicitAnimations
             sublayer.frame = CGRect(origin: .zero, size: size)
         }
-        // Piles first, so falling snow passes in front of them.
+        // Frost is on the glass, behind everything. Piles and icicles next, so falling snow
+        // passes in front of them.
+        layer.addSublayer(frostLayer)
         layer.addSublayer(pileLayer)
+        layer.addSublayer(iceLayer)
         layer.addSublayer(dotLayer)
         layer.addSublayer(extrasLayer)
+        layer.addSublayer(drips.layer)
     }
 
     // MARK: - WinterExtras
@@ -365,7 +412,12 @@ final class SnowEffect: EffectEngine, WinterExtras {
         sync()
     }
 
-    let updatesPerSecond = 30
+    /// Snow in the air and snow on the move are looked at thirty times a second. Once the snow
+    /// has stopped and what is left only lies there, thawing or not, far less often will do.
+    var updatesPerSecond: Int {
+        guard aftermath != nil, simulation.liveCount == 0, buildings.isEmpty, passing.isEmpty else { return 30 }
+        return simulation.hasMotion ? 30 : 6
+    }
 
     var framesPerSecond = 60 {
         didSet {
@@ -377,9 +429,16 @@ final class SnowEffect: EffectEngine, WinterExtras {
 
     var contentsScale: CGFloat = 2 {
         didSet {
+            drips.contentsScale = contentsScale
             for shape in pileShapes.values {
                 shape.snow.contentsScale = contentsScale
                 shape.rim.contentsScale = contentsScale
+            }
+            for shape in iceShapes.values { shape.shape.contentsScale = contentsScale }
+            for corner in frostCorners {
+                for band in corner.bands {
+                    band.sublayers?.forEach { $0.contentsScale = contentsScale }
+                }
             }
         }
     }
@@ -387,10 +446,11 @@ final class SnowEffect: EffectEngine, WinterExtras {
     func resize(to size: CGSize) {
         simulation.resize(to: size)
         withoutAnimation {
-            for sublayer in [layer, pileLayer, dotLayer, extrasLayer] {
+            for sublayer in [layer, frostLayer, pileLayer, iceLayer, dotLayer, extrasLayer, drips.layer] {
                 sublayer.frame = CGRect(origin: .zero, size: size)
             }
         }
+        rebuildFrost()
     }
 
     func surfacesDidChange(_ surfaces: [Surface], velocities: [Surface.Owner: CGVector]) {
@@ -406,6 +466,15 @@ final class SnowEffect: EffectEngine, WinterExtras {
     func follow(_ owner: Surface.Owner, to origin: CGPoint?) {
         guard followed[owner] != origin else { return }
         followed[owner] = origin
+        // What hangs under the window goes where the window goes, as what lies on top of it does.
+        if var ice = iceShapes[owner], let row = simulation.ice.rows[owner] {
+            let position = icePosition(of: row, owner: owner)
+            if ice.position != position {
+                ice.container.position = position
+                ice.position = position
+                iceShapes[owner] = ice
+            }
+        }
         guard var shape = pileShapes[owner], let state = simulation.piles[owner] else { return }
         let position = origin ?? CGPoint(x: state.surface.originX, y: state.surface.y)
         guard shape.position != position else { return }
@@ -413,6 +482,12 @@ final class SnowEffect: EffectEngine, WinterExtras {
         shape.container.position = position
         shape.position = position
         pileShapes[owner] = shape
+    }
+
+    func eavesDidChange(_ eaves: [Eave], velocities: [Surface.Owner: CGVector]) {
+        // Told straight after the surfaces, so the simulation is already at the present.
+        simulation.setEaves(eaves, velocities: velocities)
+        sync()
     }
 
     /// Steps the simulation up to the present.
@@ -443,6 +518,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
             sendSnowplough()
         }
         advanceBuildings()
+        advanceFrost()
         sync()
         syncExtras()
     }
@@ -462,7 +538,15 @@ final class SnowEffect: EffectEngine, WinterExtras {
             // A snowman only half built when the snow is cleared is abandoned.
             buildings.forEach { $0.balls.forEach { $0.removeFromSuperlayer() } }
             buildings.removeAll()
+            passing.forEach { $0.layer.removeFromSuperlayer() }
+            passing.removeAll()
         }
+        drips.reset()
+        frostCover = 0
+        showFrost()
+        aftermath = nil
+        simulation.thawRate = 0
+        simulation.iceMeltRate = 0
     }
 
     func prewarm() {
@@ -477,6 +561,31 @@ final class SnowEffect: EffectEngine, WinterExtras {
             + (simulation.configuration.squall > 0 ? " gust=\(Int(simulation.squallNow))" : "")
             + (simulation.isThawing ? " thawing" : "")
             + (buildings.isEmpty ? "" : " building=\(buildings.count)")
+            + " icicles=\(Int(simulation.ice.totalLength)) frost=\(Int((frostCover * 100).rounded()))"
+            + " drips=\(drips.count(at: clock.now))"
+            + (aftermath == nil ? "" : " stopped" + (simulation.thawRate > 0 ? " melting" : ""))
+    }
+
+    func debugTrigger(_ name: String) -> Bool {
+        switch name {
+        case "avalanche":
+            catchUp()
+            let started = simulation.startDeepestAvalanche()
+            sync()
+            return started
+        case "icicles", "icicles-half":
+            catchUp()
+            simulation.layDownIce(share: name == "icicles" ? 1 : 0.5)
+            sync()
+            return true
+        case "frost":
+            frostCover = 1
+            frostSeenAt = simulation.time
+            showFrost()
+            return true
+        default:
+            return false
+        }
     }
 
     func debugLayDown(depth: CGFloat) {
@@ -485,13 +594,21 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     func debugLines() -> [String] {
-        simulation.piles.map { owner, state in
+        let piles = simulation.piles.map { owner, state -> String in
             let surface = state.surface
             let showing = surface.exposed.map { "\(Int($0.lowerBound))...\(Int($0.upperBound))" }.joined(separator: " ")
             return "pile \(owner): x=\(Int(surface.originX)) y=\(Int(surface.y)) width=\(Int(surface.width)) "
                 + "showing=[\(showing)] area=\(Int(state.pile.totalArea)) visible=\(Int(state.visibleArea))"
+                + " full=\(Int((state.fullness * 100).rounded()))%"
+                + (state.isInMotion ? " moving" : "") + (state.isSliding ? " avalanche" : "")
+        }.sorted()
+        let ice = simulation.ice.rows.map { owner, state -> String in
+            let hanging = state.row.icicles.filter { $0.length >= 1 }.count
+            return "icicles \(owner): x=\(Int(state.eave.originX)) y=\(Int(state.eave.y)) count=\(hanging) "
+                + String(format: "longest=%.1f", Double(state.row.longestNow))
                 + (state.isInMotion ? " moving" : "")
         }.sorted()
+        return piles + ice
     }
 
     func debugWatch(_ owner: Surface.Owner) -> String? {
@@ -499,10 +616,12 @@ final class SnowEffect: EffectEngine, WinterExtras {
         let drawn = (shape.container.presentation() ?? shape.container).position
         var clumps = 0
         for particle in simulation.particles where particle.isAlive && particle.kind == .clump { clumps += 1 }
+        let row = simulation.ice.rows[owner]
         return String(
-            format: "x=%.1f y=%.1f edgeX=%.1f edgeY=%.1f area=%.0f visible=%.0f clumps=%d slipping=%d",
+            format: "x=%.1f y=%.1f edgeX=%.1f edgeY=%.1f area=%.0f visible=%.0f clumps=%d slipping=%d icicles=%d longest=%.1f",
             Double(drawn.x), Double(drawn.y), Double(state.surface.originX), Double(state.surface.y),
-            Double(state.pile.totalArea), Double(state.visibleArea), clumps, state.load.isSlipping ? 1 : 0
+            Double(state.pile.totalArea), Double(state.visibleArea), clumps, state.load.isSlipping ? 1 : 0,
+            row?.row.icicles.filter { $0.length >= 1 }.count ?? 0, Double(row?.row.longestNow ?? 0)
         )
     }
 
@@ -518,6 +637,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
     /// Draws each layer where the system is currently showing it. Asking Core Animation to render the
     /// whole tree in software takes seconds and blocks the app, so this draws the same things directly.
     func debugDraw(in context: CGContext) {
+        drawFrost(in: context)
         for shape in pileShapes.values {
             let origin = shape.container.position
             for part in [shape.rim, shape.snow] {
@@ -529,6 +649,13 @@ final class SnowEffect: EffectEngine, WinterExtras {
                 context.fillPath()
                 context.restoreGState()
             }
+        }
+        for shape in iceShapes.values {
+            guard let path = shape.shape.path else { continue }
+            context.saveGState()
+            context.translateBy(x: shape.container.position.x, y: shape.container.position.y)
+            Self.drawIce(path, in: context)
+            context.restoreGState()
         }
 
         for slot in dots.indices where dotIsShowing[slot] {
@@ -573,7 +700,22 @@ final class SnowEffect: EffectEngine, WinterExtras {
             context.draw(ploughImage, in: CGRect(x: -size.width, y: 0, width: size.width, height: size.height))
             context.restoreGState()
         }
+        for item in passing {
+            guard let shown = item.layer.presentation(), shown.opacity > 0.01 else { continue }
+            context.saveGState()
+            context.setAlpha(CGFloat(shown.opacity))
+            context.translateBy(x: shown.position.x, y: shown.position.y)
+            context.concatenate(shown.affineTransform())
+            if let piece = item.layer as? CAShapeLayer, let path = piece.path {
+                Self.drawIce(path, in: context)
+            } else if let powderImage {
+                let side = shown.bounds.width
+                context.draw(powderImage, in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+            }
+            context.restoreGState()
+        }
         context.setAlpha(1)
+        drips.debugDraw(in: context, at: clock.now)
     }
 
     // MARK: - Keeping layers in step with the simulation
@@ -590,7 +732,8 @@ final class SnowEffect: EffectEngine, WinterExtras {
         let started = slotsToStart()
         let finished = slotsToHide()
         let pilesChanged = pilesNeedSync()
-        guard !started.isEmpty || !finished.isEmpty || pilesChanged else { return }
+        let iceChanged = iceNeedsSync()
+        guard !started.isEmpty || !finished.isEmpty || pilesChanged || iceChanged else { return }
 
         withoutAnimation {
             for slot in finished {
@@ -600,6 +743,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
             }
             for slot in started { startDot(slot) }
             if pilesChanged { syncPiles() }
+            if iceChanged { syncIce() }
         }
     }
 
@@ -682,6 +826,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
             for strike in strikes { onSnowballStrike?(strike.point, strike.velocity, strike.radius) }
         }
         let impacts = simulation.drainImpacts()
+        syncPassing()
         let expired = splats.contains { $0.gone <= simulation.time }
         let ploughChanged = (simulation.plough?.id ?? shownPloughRun) != shownPloughRun
         let ploughDone = ploughLayer != nil && simulation.plough == nil && simulation.time >= ploughLayerGone
@@ -817,6 +962,430 @@ final class SnowEffect: EffectEngine, WinterExtras {
             }
         }
         sync()
+    }
+
+    // MARK: - Icicles
+
+    private static let iceFill = CGColor(srgbRed: 0.91, green: 0.96, blue: 1, alpha: 0.92)
+    private static let iceEdge = CGColor(srgbRed: 0.56, green: 0.72, blue: 0.93, alpha: 0.9)
+    private static let iceEdgeWidth: CGFloat = 0.6
+
+    /// Where a row of icicles is drawn: under its window, wherever the window is in this frame.
+    private func icePosition(of state: IceField.RowState, owner: Surface.Owner) -> CGPoint {
+        let eave = state.eave
+        if let origin = followed[owner], let surface = simulation.surfaces.first(where: { $0.owner == owner }) {
+            // The top edge is what is followed; the underside is the window's height below it.
+            return CGPoint(x: origin.x, y: origin.y - (surface.y - eave.y))
+        }
+        return CGPoint(x: eave.originX, y: eave.y)
+    }
+
+    private func iceNeedsSync() -> Bool {
+        let rows = simulation.ice.rows
+        if iceShapes.count != rows.count { return true }
+        for (owner, state) in rows {
+            guard let shape = iceShapes[owner] else { return true }
+            if shape.revision != state.row.revision || shape.disturbance != state.disturbance { return true }
+            if shape.position != icePosition(of: state, owner: owner) { return true }
+        }
+        return false
+    }
+
+    private func syncIce() {
+        let rows = simulation.ice.rows
+        for (owner, shape) in iceShapes where rows[owner] == nil {
+            shape.container.removeFromSuperlayer()
+            iceShapes[owner] = nil
+        }
+        for (owner, state) in rows {
+            var shape = iceShapes[owner] ?? makeIceShape()
+            let position = icePosition(of: state, owner: owner)
+            if shape.position != position {
+                shape.container.position = position
+                shape.position = position
+            }
+            if shape.revision != state.row.revision || shape.disturbance != state.disturbance {
+                shape.shape.path = Self.outline(of: state.row, under: state.eave)
+                shape.revision = state.row.revision
+                shape.disturbance = state.disturbance
+            }
+            iceShapes[owner] = shape
+        }
+    }
+
+    private func makeIceShape() -> IceShape {
+        let shape = CAShapeLayer()
+        shape.actions = CALayer.noImplicitAnimations
+        shape.fillColor = Self.iceFill
+        shape.strokeColor = Self.iceEdge
+        shape.lineWidth = Self.iceEdgeWidth
+        shape.lineJoin = .round
+        shape.contentsScale = contentsScale
+        let container = CALayer()
+        container.actions = CALayer.noImplicitAnimations
+        container.addSublayer(shape)
+        iceLayer.addSublayer(container)
+        return IceShape(container: container, shape: shape)
+    }
+
+    /// Every icicle of a row that can be seen, hanging from y = 0 with the eave's left end at x = 0.
+    private static func outline(of row: IcicleRow, under eave: Eave) -> CGPath? {
+        let path = CGMutablePath()
+        for icicle in row.icicles where icicle.length >= 1 {
+            guard eave.exposed.contains(where: { $0.contains(eave.originX + icicle.x) }) else { continue }
+            addIcicle(to: path, at: icicle.x, length: icicle.length, width: icicle.width, lean: icicle.lean)
+        }
+        return path.isEmpty ? nil : path
+    }
+
+    /// One icicle: wide at the root, drawn in to a point, its sides a little hollow.
+    private static func addIcicle(to path: CGMutablePath, at x: CGFloat, length: CGFloat, width: CGFloat, lean: CGFloat) {
+        let half = width / 2
+        let tip = CGPoint(x: x + lean * length, y: -length)
+        // Tucked slightly up behind the edge so no gap shows.
+        path.move(to: CGPoint(x: x - half, y: 0.75))
+        path.addLine(to: CGPoint(x: x + half, y: 0.75))
+        path.addQuadCurve(to: tip, control: CGPoint(x: x + half * 0.4 + lean * length * 0.5, y: -length * 0.45))
+        path.addQuadCurve(
+            to: CGPoint(x: x - half, y: 0.75),
+            control: CGPoint(x: x - half * 0.4 + lean * length * 0.5, y: -length * 0.45)
+        )
+        path.closeSubpath()
+    }
+
+    private static func drawIce(_ path: CGPath, in context: CGContext) {
+        context.addPath(path)
+        context.setFillColor(iceFill)
+        context.fillPath()
+        context.addPath(path)
+        context.setStrokeColor(iceEdge)
+        context.setLineWidth(iceEdgeWidth)
+        context.strokePath()
+    }
+
+    // MARK: - Things in the air for a moment
+
+    /// Shows what broke off, slid off or dripped since the last look, and takes away what has landed.
+    private func syncPassing() {
+        let powder = simulation.drainPowder()
+        let shards = simulation.drainShards()
+        let meltwater = simulation.drainMeltDrips()
+        let iceDrips = simulation.drainIceDrips()
+        let expired = passing.contains { $0.gone <= simulation.time }
+        guard !powder.isEmpty || !shards.isEmpty || !meltwater.isEmpty || !iceDrips.isEmpty || expired else { return }
+
+        withoutAnimation {
+            if expired {
+                for item in passing where item.gone <= simulation.time { item.layer.removeFromSuperlayer() }
+                passing.removeAll { $0.gone <= simulation.time }
+            }
+            for burst in powder { addPowder(burst) }
+            // A long row breaks into a great many pieces; past a point more would not be seen.
+            for shard in shards.prefix(120) { launch(shard) }
+        }
+        let now = clock.now
+        for drip in meltwater {
+            drips.fall(
+                from: drip.start, gravity: 1700, duration: drip.duration,
+                lands: drip.lands, at: now, frameRate: frameRateRange
+            )
+        }
+        for drip in iceDrips {
+            drips.fall(
+                from: drip.start, gravity: simulation.ice.configuration.gravity, duration: drip.duration,
+                size: 0.85, lands: drip.lands, at: now, frameRate: frameRateRange
+            )
+        }
+    }
+
+    /// A piece of icicle on its way down. Its whole fall is known, so it is handed to the system once.
+    private func launch(_ shard: IceField.Shard) {
+        let piece = CAShapeLayer()
+        piece.actions = CALayer.noImplicitAnimations
+        piece.contentsScale = contentsScale
+        piece.fillColor = Self.iceFill
+        piece.strokeColor = Self.iceEdge
+        piece.lineWidth = Self.iceEdgeWidth
+        let path = CGMutablePath()
+        Self.addIcicle(to: path, at: 0, length: shard.length, width: shard.width, lean: shard.lean)
+        piece.path = path
+        piece.opacity = 0 // Shown only by its animation.
+        iceLayer.addSublayer(piece)
+
+        let gravity = simulation.ice.configuration.gravity
+        let duration = min(max(shard.duration, 0.05), 5)
+        let samples = 8
+        var places: [NSValue] = []
+        for sample in 0...samples {
+            let t = duration * CGFloat(sample) / CGFloat(samples)
+            places.append(NSValue(point: CGPoint(
+                x: shard.root.x + shard.velocity.dx * t,
+                y: shard.root.y + shard.velocity.dy * t - gravity * t * t / 2
+            )))
+        }
+        let fall = CAKeyframeAnimation(keyPath: "position")
+        fall.values = places
+        fall.calculationMode = .linear
+        // Thrown sideways it turns over a little as it goes.
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = 0
+        turn.toValue = Double(min(max(-shard.velocity.dx / 500, -1), 1) + .random(in: -0.15...0.15))
+        let visible = CAKeyframeAnimation(keyPath: "opacity")
+        visible.values = [1, 1]
+        visible.keyTimes = [0, 1]
+        let whole = CAAnimationGroup()
+        whole.animations = [fall, turn, visible]
+        whole.duration = Double(duration)
+        whole.beginTime = clock.now
+        whole.preferredFrameRateRange = frameRateRange
+        piece.position = places[places.count - 1].pointValue
+        piece.add(whole, forKey: "fall")
+        passing.append((piece, simulation.time + duration + 0.05))
+
+        // It breaks where it comes down.
+        if shard.lands {
+            addPuff(
+                at: CGPoint(x: shard.landing.x, y: shard.landing.y + 3),
+                size: min(max(shard.length * 0.9, 12), 26), drift: .zero, delay: duration, lasting: 0.45
+            )
+        }
+    }
+
+    /// Powder thrown up where a slide of snow is pouring over the end of an edge.
+    private func addPowder(_ burst: SnowSimulation.Powder) {
+        let count = 2 + Int((burst.weight * 2).rounded())
+        for _ in 0..<count {
+            addPuff(
+                at: CGPoint(
+                    x: burst.point.x + burst.direction * .random(in: 0...14),
+                    y: burst.point.y + .random(in: -8...10)
+                ),
+                size: .random(in: 26...48) * (0.7 + 0.6 * burst.weight),
+                drift: CGVector(dx: burst.direction * .random(in: 18...60), dy: .random(in: -34...12)),
+                delay: 0, lasting: .random(in: 0.7...1.15)
+            )
+        }
+    }
+
+    /// One soft puff that swells, drifts and fades.
+    private func addPuff(at point: CGPoint, size: CGFloat, drift: CGVector, delay: CGFloat, lasting: CGFloat) {
+        let puff = CALayer()
+        puff.actions = CALayer.noImplicitAnimations
+        puff.contents = powderImage
+        puff.bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        let end = CGPoint(x: point.x + drift.dx, y: point.y + drift.dy)
+        puff.position = end
+        puff.opacity = 0
+        extrasLayer.addSublayer(puff)
+
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0, 0.9, 0]
+        fade.keyTimes = [0, 0.22, 1]
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = NSValue(point: point)
+        move.toValue = NSValue(point: end)
+        move.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        let swell = CABasicAnimation(keyPath: "transform.scale")
+        swell.fromValue = 0.5
+        swell.toValue = 1.25
+        let whole = CAAnimationGroup()
+        whole.animations = [fade, move, swell]
+        whole.duration = Double(lasting)
+        whole.beginTime = clock.now + Double(delay)
+        whole.preferredFrameRateRange = frameRateRange
+        puff.add(whole, forKey: "puff")
+        passing.append((puff, simulation.time + delay + lasting + 0.05))
+    }
+
+    // MARK: - Frost
+
+    private let frostSeed = UInt64.random(in: 1...UInt64.max)
+    private static let frostCore = CGColor(srgbRed: 0.97, green: 0.99, blue: 1, alpha: 0.9)
+    private static let frostRim = CGColor(srgbRed: 0.60, green: 0.75, blue: 0.94, alpha: 0.5)
+    private static let frostRimWidth: CGFloat = 1.1
+    private var frostPaths: [[CGPath]] = []
+
+    /// How much frost the weather of the moment would grow, from 0 to 1.
+    private var frostTarget: CGFloat {
+        guard options.ice else { return 0 }
+        if let aftermath { return aftermath == .keeps ? frostCover : 0 }
+        if simulation.isThawing { return 0 }
+        // By how heavy a fall was asked for, not by how much of it is drawn while saving power.
+        return Frost.cover(forIntensity: options.strength)
+    }
+
+    /// Frost creeps: it is looked at twice a second, and that is plenty.
+    private func advanceFrost() {
+        let elapsed = simulation.time - frostSeenAt
+        guard elapsed >= 0.5 else { return }
+        frostSeenAt = simulation.time
+        let before = frostCover
+        let thawing = simulation.isThawing || simulation.thawRate > 0 || !options.ice
+        // Switched off in the settings, it is gone in three seconds, not left to thaw for twelve.
+        let hurry: CGFloat = options.ice ? 1 : 4
+        frostCover = Frost.advance(frostCover, towards: frostTarget, by: min(elapsed, 2) * hurry, thawing: thawing)
+        if frostCover != before { showFrost() }
+    }
+
+    /// Shows as much of the frost as has grown: the bands nearest each corner in full, the one
+    /// it has reached in part, and nothing of those beyond.
+    private func showFrost() {
+        if frostCorners.isEmpty {
+            guard frostCover > 0 else { return }
+            buildFrost()
+        }
+        let count = CGFloat(Self.frostBands)
+        withoutAnimation {
+            for corner in frostCorners.indices {
+                for band in frostCorners[corner].bands.indices {
+                    let opacity = Float(min(max(frostCover * count - CGFloat(band), 0), 1))
+                    guard abs(frostCorners[corner].shown[band] - opacity) > 0.004 else { continue }
+                    frostCorners[corner].bands[band].opacity = opacity
+                    frostCorners[corner].shown[band] = opacity
+                }
+            }
+            if frostCover <= 0 {
+                // All gone: nothing is kept for glass that is clear.
+                frostCorners.forEach { $0.container.removeFromSuperlayer() }
+                frostCorners.removeAll()
+                frostPaths.removeAll()
+            }
+        }
+    }
+
+    /// The screen changed size, or the menu bar did: the frost is laid out afresh.
+    private func rebuildFrost() {
+        withoutAnimation {
+            frostCorners.forEach { $0.container.removeFromSuperlayer() }
+        }
+        frostCorners.removeAll()
+        frostPaths.removeAll()
+        if frostCover > 0 { showFrost() }
+    }
+
+    /// Lays out the frost in all four corners, with nothing of it showing yet.
+    private func buildFrost() {
+        let size = layer.bounds.size
+        guard size.width > 300, size.height > 300 else { return }
+        let top = size.height - topInset
+        let extent = CGSize(width: min(size.width * 0.21, 330), height: min(size.height * 0.27, 270))
+        // The two upper corners, under the menu bar, are the larger. The lower ones are kept
+        // small, clear of the Dock and of anything standing along the bottom.
+        let corners: [(origin: CGPoint, flipX: CGFloat, flipY: CGFloat, scale: CGFloat)] = [
+            (CGPoint(x: 0, y: top), 1, -1, 1), (CGPoint(x: size.width, y: top), -1, -1, 1),
+            (CGPoint(x: 0, y: 0), 1, 1, 0.62), (CGPoint(x: size.width, y: 0), -1, 1, 0.62),
+        ]
+        withoutAnimation {
+            for (index, corner) in corners.enumerated() {
+                let pattern = FrostPattern(
+                    extent: CGSize(width: extent.width * corner.scale, height: extent.height * corner.scale),
+                    seed: frostSeed &+ UInt64(index) &* 7919
+                )
+                let container = CALayer()
+                container.actions = CALayer.noImplicitAnimations
+                container.position = corner.origin
+                container.setAffineTransform(CGAffineTransform(scaleX: corner.flipX, y: corner.flipY))
+                var bands: [CALayer] = []
+                var paths: [CGPath] = []
+                for strokes in pattern.bands(Self.frostBands) {
+                    let path = Self.frostPath(strokes)
+                    // White frost, on a cool rim so that it shows against a white window.
+                    let rim = CAShapeLayer()
+                    rim.fillColor = Self.frostRim
+                    rim.strokeColor = Self.frostRim
+                    rim.lineWidth = Self.frostRimWidth
+                    rim.lineJoin = .round
+                    let core = CAShapeLayer()
+                    core.fillColor = Self.frostCore
+                    core.strokeColor = nil
+                    let band = CALayer()
+                    band.actions = CALayer.noImplicitAnimations
+                    band.opacity = 0
+                    for part in [rim, core] {
+                        part.actions = CALayer.noImplicitAnimations
+                        part.contentsScale = contentsScale
+                        part.path = path
+                        band.addSublayer(part)
+                    }
+                    container.addSublayer(band)
+                    bands.append(band)
+                    paths.append(path)
+                }
+                frostLayer.addSublayer(container)
+                frostCorners.append(FrostCorner(container: container, bands: bands, shown: Array(repeating: 0, count: bands.count)))
+                frostPaths.append(paths)
+            }
+        }
+    }
+
+    /// The strokes of one band as shapes to fill: stems thickest, twigs finest.
+    private static func frostPath(_ strokes: [FrostPattern.Stroke]) -> CGPath {
+        let path = CGMutablePath()
+        for stroke in strokes where stroke.points.count > 1 {
+            let line = CGMutablePath()
+            line.addLines(between: stroke.points)
+            let width: CGFloat = stroke.order == 0 ? 1.7 : (stroke.order == 1 ? 1.15 : 0.8)
+            path.addPath(line.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 2))
+        }
+        return path
+    }
+
+    private func drawFrost(in context: CGContext) {
+        for (index, corner) in frostCorners.enumerated() where index < frostPaths.count {
+            context.saveGState()
+            context.translateBy(x: corner.container.position.x, y: corner.container.position.y)
+            context.concatenate(corner.container.affineTransform())
+            for (band, path) in frostPaths[index].enumerated() where corner.shown[band] > 0.01 {
+                context.setAlpha(CGFloat(corner.shown[band]))
+                context.addPath(path)
+                context.setFillColor(Self.frostRim)
+                context.fillPath()
+                context.addPath(path)
+                context.setStrokeColor(Self.frostRim)
+                context.setLineWidth(Self.frostRimWidth)
+                context.strokePath()
+                context.addPath(path)
+                context.setFillColor(Self.frostCore)
+                context.fillPath()
+            }
+            context.restoreGState()
+        }
+        context.setAlpha(1)
+    }
+
+    // MARK: - When the weather changes
+
+    func windDown(under kind: EffectKind) {
+        guard kind != .snow else { return }
+        catchUp()
+        let fate = Handover.snow(under: kind)
+        aftermath = fate
+        // No more falls. What is in the air comes down and settles like any other.
+        simulation.configuration.intensity = 0
+        if let seconds = fate.lifetime, seconds > 0 {
+            // However deep it lies, the last of it goes in about that long.
+            simulation.thawRate = max(simulation.deepestSnow, 3) / seconds
+            let longest = simulation.ice.rows.values.map(\.row.longestNow).max() ?? 0
+            simulation.iceMeltRate = max(longest, 6) / seconds
+        } else {
+            simulation.thawRate = 0
+            simulation.iceMeltRate = 0
+        }
+        sync()
+    }
+
+    func revive() {
+        guard aftermath != nil else { return }
+        aftermath = nil
+        simulation.thawRate = 0
+        simulation.iceMeltRate = 0
+    }
+
+    var isSpent: Bool {
+        guard let aftermath, aftermath != .keeps else { return false }
+        return simulation.liveCount == 0 && simulation.totalPileArea < 1 && simulation.ice.isBare
+            && frostCover <= 0 && buildings.isEmpty && passing.isEmpty && splats.isEmpty && ploughLayer == nil
+            && drips.count(at: clock.now) == 0
     }
 
     // MARK: - Piles

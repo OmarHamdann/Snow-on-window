@@ -14,6 +14,8 @@ public struct RainDrop: Equatable, Sendable {
     public var end: CGPoint
     /// Whether it ends on a surface, and so makes a splash.
     public var splashes: Bool
+    /// The edge it ends on, if it ends on one: that is where its water goes.
+    public var landsOn: Surface.Owner?
     /// Downward speed in points per second.
     public var speed: CGFloat
     public var length: CGFloat
@@ -122,6 +124,7 @@ public struct RainField {
             start: .zero,
             end: .zero,
             splashes: false,
+            landsOn: nil,
             speed: .random(in: configuration.speed, using: &rng),
             length: .random(in: configuration.length, using: &rng),
             landsOnWindows: Double.random(in: 0..<1, using: &rng) < configuration.windowLandingChance,
@@ -142,16 +145,21 @@ public struct RainField {
         let upper = size.width + Self.margin + (slant < 0 ? reach : 0)
         let start = CGPoint(x: lower + (upper - lower) * drop.lane, y: top)
 
-        let landing = Self.landing(
+        let landing = Self.landingEdge(
             from: start, slant: slant, speed: drop.speed,
             surfaces: surfaces, size: size, landsOnWindows: drop.landsOnWindows
         )
-        if force || landing.point != drop.end || start != drop.start || landing.splashes != drop.splashes {
+        let splashes = landing.owner != nil
+        if force || landing.point != drop.end || start != drop.start || splashes != drop.splashes {
             drop.start = start
             drop.end = landing.point
-            drop.splashes = landing.splashes
+            drop.splashes = splashes
+            drop.landsOn = landing.owner
             if !force { drop.revision += 1 }
             drops[index] = drop
+        } else if drop.landsOn != landing.owner {
+            // The same spot, on a different edge: nothing to draw again, but its water goes elsewhere.
+            drops[index].landsOn = landing.owner
         }
     }
 
@@ -166,21 +174,36 @@ public struct RainField {
         size: CGSize,
         landsOnWindows: Bool
     ) -> (point: CGPoint, splashes: Bool) {
+        let landing = landingEdge(
+            from: start, slant: slant, speed: speed, surfaces: surfaces, size: size, landsOnWindows: landsOnWindows
+        )
+        return (landing.point, landing.owner != nil)
+    }
+
+    /// As `landing`, and says which edge the lane ends on: nil where it leaves the screen.
+    public static func landingEdge(
+        from start: CGPoint,
+        slant: CGFloat,
+        speed: CGFloat,
+        surfaces: [Surface],
+        size: CGSize,
+        landsOnWindows: Bool
+    ) -> (point: CGPoint, owner: Surface.Owner?) {
         let drift = slant / max(speed, 1) // Sideways travel per point fallen.
 
-        var best: CGPoint?
+        var best: (point: CGPoint, owner: Surface.Owner)?
         for surface in surfaces where surface.y < start.y {
             if case .window = surface.owner, !landsOnWindows { continue }
             let x = start.x + drift * (start.y - surface.y)
             guard surface.exposed.contains(where: { $0.contains(x) }) else { continue }
-            if best == nil || surface.y > best!.y {
-                best = CGPoint(x: x, y: surface.y)
+            if best == nil || surface.y > best!.point.y {
+                best = (CGPoint(x: x, y: surface.y), surface.owner)
             }
         }
-        if let best { return (best, true) }
+        if let best { return (best.point, best.owner) }
 
         // Nothing in the way: carry on until it is below the screen.
         let bottom: CGFloat = -30
-        return (CGPoint(x: start.x + drift * (start.y - bottom), y: bottom), false)
+        return (CGPoint(x: start.x + drift * (start.y - bottom), y: bottom), nil)
     }
 }

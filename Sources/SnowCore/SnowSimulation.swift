@@ -115,6 +115,32 @@ public struct SnowSimulation {
         /// The fastest snow leaves a pile upwards. A window stopped dead on its way up tosses its
         /// snow a hand's breadth into the air, not across the screen.
         public var maxTossSpeed: CGFloat = 320
+        /// A window top this full of snow, from 0 to 1, has more than it can hold, and sooner or
+        /// later the lot slides off one end.
+        public var avalancheFullness: CGFloat = 0.8
+        /// Once a window top is that full, the chance in each second that it goes: after about a
+        /// minute and a half, as often as not sooner.
+        public var avalancheChance: CGFloat = 0.012
+        /// How far the snow slides, as a share of the length of the edge, and the most in points.
+        public var avalancheReach: ClosedRange<CGFloat> = 0.45...0.7
+        public var avalancheMaxDistance: CGFloat = 480
+        /// How quickly the slab gets going, and the fastest it slides.
+        public var avalancheAcceleration: CGFloat = 1500
+        public var avalancheTopSpeed: CGFloat = 640
+        /// The share of its speed along the edge the snow still has once it is over the end and
+        /// falling. Most of it goes into tumbling.
+        public var avalancheCarry: CGFloat = 0.35
+        /// The most clumps one slide breaks into.
+        public var avalancheClumps = 260
+        /// Seconds after one before the same window top can go again.
+        public var avalancheRest: CGFloat = 60
+        /// Whether deep snow slides off by itself at all.
+        public var avalanches = true
+        /// Whether icicles grow under windows that have snow on top.
+        public var icicles = true
+        /// The least snow, in points of depth averaged over what shows of a window top, for
+        /// icicles to grow under that window.
+        public var icicleSnow: CGFloat = 1.2
 
         public init() {}
     }
@@ -145,11 +171,57 @@ public struct SnowSimulation {
         var looseOwed: CGFloat = 0
         /// Snow a squall has loosened from the top, saved up until it is enough to make a wisp.
         var skimOwed: CGFloat = 0
+        /// The slide the whole pile is in the middle of, if it has grown too deep to stay.
+        var avalanche: Avalanche?
+        /// When it last went.
+        var lastAvalanche: CGFloat = -1000
+        /// Snow that has melted since the last drip, in square points, and when the next drip may fall.
+        var meltOwed: CGFloat = 0
+        var nextDrip: CGFloat = 0
+
+        /// Whether the whole pile is sliding off just now.
+        public var isSliding: Bool { avalanche != nil }
+        /// How full the stretches that can be seen are, from 0 to 1.
+        public var fullness: CGFloat {
+            let capacity = pile.capacity(in: exposedColumns)
+            return capacity > 0 ? min(pile.area(in: exposedColumns) / capacity, 1) : 0
+        }
 
         /// Whether the snow is being carried, slid or shaken by a moving window right now.
         public var isInMotion: Bool { motion != nil }
         /// How much of the snow is on stretches that can be seen, in square points.
         public var visibleArea: CGFloat { pile.area(in: exposedColumns) }
+    }
+
+    /// A pile sliding off its edge under its own weight.
+    struct Avalanche: Equatable {
+        /// -1 towards the left end, +1 towards the right.
+        var direction: CGFloat
+        var speed: CGFloat = 0
+        /// How far it still has to slide, in points.
+        var left: CGFloat
+        /// How big the clumps it breaks into are, settled once so that the whole slide stays
+        /// within a few hundred of them.
+        var clumpArea: CGFloat
+        var lastPuff: CGFloat = -1
+    }
+
+    /// Something for whoever draws the snow to show: powder flying where a slide is pouring over
+    /// the end of an edge.
+    public struct Powder: Equatable, Sendable {
+        public var point: CGPoint
+        /// -1 if the snow is going over the left end, +1 the right.
+        public var direction: CGFloat
+        /// How much snow is on the move, from a little (0) to a great deal (1).
+        public var weight: CGFloat
+    }
+
+    /// A drop of meltwater leaving the end of an edge.
+    public struct MeltDrip: Equatable, Sendable {
+        public var start: CGPoint
+        public var end: CGPoint
+        public var duration: CGFloat
+        public var lands: Bool
     }
 
     /// Tunable while running, except `maxParticles`, which sizes the pool once at creation.
@@ -182,6 +254,16 @@ public struct SnowSimulation {
     /// A thaw under way: how many seconds of it are left, and how long it takes in all.
     private var thawLeft: CGFloat = 0
     private var thawDuration: CGFloat = 0
+    /// How fast everything that has settled is melting just now, in points of depth a second: 0
+    /// while it is cold. Set when the weather turns to something snow does not keep in.
+    public var thawRate: CGFloat = 0
+    /// How fast the icicles are melting just now, in points of length a second: 0 while it is cold.
+    public var iceMeltRate: CGFloat = 0
+    /// The icicles under the windows.
+    public private(set) var ice = IceField()
+    private var powder: [Powder] = []
+    private var meltDrips: [MeltDrip] = []
+    private var avalancheTimer: CGFloat = 0
 
     private static let sideMargin: CGFloat = 80
     /// Typical flake fall speed, used to estimate how long a flake stays in the air.
@@ -230,6 +312,9 @@ public struct SnowSimulation {
         impacts.removeAll()
         strikes.removeAll()
         thawLeft = 0
+        ice.reset()
+        powder.removeAll()
+        meltDrips.removeAll()
     }
 
     /// Fills the air with flakes at random heights so the screen is not empty when the effect starts.
@@ -302,6 +387,12 @@ public struct SnowSimulation {
         surfaces = newSurfaces
         updateLandingBands()
         for edge in raised { catchSnow(on: edge.surface, raisedFrom: edge.from) }
+    }
+
+    /// Replaces the undersides of windows that icicles can hang from. Told alongside
+    /// `setSurfaces`, with the same speeds.
+    public mutating func setEaves(_ eaves: [Eave], velocities: [Surface.Owner: CGVector] = [:]) {
+        ice.setEaves(eaves, velocities: velocities)
     }
 
     private mutating func updateLandingBands() {
@@ -430,9 +521,11 @@ public struct SnowSimulation {
         }
         for slot in bursting { burst(slot) }
         advancePlough()
+        runAvalanches(dt)
         carryPiles(dt)
         blowPiles(dt)
         thawPiles(dt)
+        growIce(dt)
 
         pileTimer += dt
         if pileTimer >= Self.pileInterval {
@@ -1168,7 +1261,11 @@ public struct SnowSimulation {
 
     /// Slides a pile along its edge by `distance` points. What goes past either end falls from there.
     /// - Returns: Whether the pile changed.
-    private mutating func slide(_ state: inout PileState, by distance: CGFloat) -> Bool {
+    /// - Parameter pouring: For snow sliding off under its own weight: how fast it leaves the
+    ///   end, and how big the clumps it breaks into are. It does not come back down on its own edge.
+    private mutating func slide(
+        _ state: inout PileState, by distance: CGFloat, pouring: (speed: CGFloat, clumpArea: CGFloat)? = nil
+    ) -> Bool {
         let width = state.pile.configuration.columnWidth
         let total = state.offset + distance
         let columns = Int((total / width).rounded())
@@ -1180,13 +1277,188 @@ public struct SnowSimulation {
         let leaving = columns > 0
             ? max(ledge.lowerBound, ledge.upperBound - columns)..<ledge.upperBound
             : ledge.lowerBound..<min(ledge.upperBound, ledge.lowerBound - columns)
-        let size = clumpArea(for: state.pile.area(in: [leaving]))
+        let size = max(clumpArea(for: state.pile.area(in: [leaving])), pouring?.clumpArea ?? 0)
         let fallen = state.pile.shift(by: columns, keeping: ledge, clumpArea: size)
 
         // It goes over the end at the speed the snow was sliding, not the speed of the window.
-        let velocity = CGVector(dx: state.load.velocity.dx, dy: state.motion?.velocity.dy ?? 0)
-        release(fallen, from: state.surface, velocity: velocity, ignoring: nil)
+        let velocity = CGVector(dx: pouring?.speed ?? state.load.velocity.dx, dy: state.motion?.velocity.dy ?? 0)
+        release(fallen, from: state.surface, velocity: velocity, ignoring: pouring == nil ? nil : state.surface.owner)
         return true
+    }
+
+    // MARK: - Avalanches
+
+    /// Snow that has grown deeper on a window top than the top can hold does not stay for ever.
+    /// Sooner or later the whole cover lets go: it slides along the edge, faster and faster, and
+    /// pours over one end, to land on whatever is below. What had not reached the end when the
+    /// slide ran out stays where it stopped.
+    private mutating func runAvalanches(_ dt: CGFloat) {
+        avalancheTimer += dt
+        if avalancheTimer >= 0.5 {
+            let waited = avalancheTimer
+            avalancheTimer = 0
+            if configuration.avalanches, thawRate == 0, thawLeft == 0 { startDueAvalanches(after: waited) }
+        }
+
+        for owner in Array(piles.keys) where piles[owner]!.avalanche != nil {
+            guard var state = piles.removeValue(forKey: owner), var slide = state.avalanche else { continue }
+            slide.speed = min(configuration.avalancheTopSpeed, slide.speed + configuration.avalancheAcceleration * dt)
+            let distance = min(slide.speed * dt, slide.left)
+            slide.left -= distance
+            let before = state.pile.totalArea
+            _ = self.slide(
+                &state, by: slide.direction * distance,
+                pouring: (slide.direction * slide.speed * configuration.avalancheCarry, slide.clumpArea)
+            )
+            let poured = before - state.pile.totalArea
+
+            // Powder flies where it is pouring over, a few times a second while it lasts.
+            if poured > 0, time - slide.lastPuff >= 0.12 {
+                slide.lastPuff = time
+                let ledge = state.surface.support
+                powder.append(Powder(
+                    point: CGPoint(x: slide.direction > 0 ? ledge.upperBound : ledge.lowerBound, y: state.surface.y),
+                    direction: slide.direction,
+                    weight: min(1, poured / 400)
+                ))
+            }
+
+            state.revision += 1
+            state.disturbance += 1
+            state.needsRelax = true
+            if slide.left <= 0.01 || state.pile.isEmpty {
+                state.avalanche = nil
+                state.lastAvalanche = time
+            } else {
+                state.avalanche = slide
+            }
+            piles[owner] = state
+        }
+    }
+
+    /// Sets off the window tops that are due to go.
+    private mutating func startDueAvalanches(after seconds: CGFloat) {
+        let chance = 1 - pow(1 - min(max(configuration.avalancheChance, 0), 1), seconds)
+        for owner in Array(piles.keys) {
+            guard case .window = owner, let state = piles[owner],
+                  state.avalanche == nil, state.motion == nil,
+                  time - state.lastAvalanche >= configuration.avalancheRest,
+                  state.fullness >= configuration.avalancheFullness,
+                  CGFloat.random(in: 0..<1, using: &rng) < chance else { continue }
+            startAvalanche(on: owner)
+        }
+    }
+
+    /// Sets the snow on one window top sliding now.
+    /// - Returns: False if there is no snow there to slide, or it is sliding already.
+    @discardableResult
+    public mutating func startAvalanche(on owner: Surface.Owner) -> Bool {
+        guard var state = piles[owner], state.avalanche == nil, !state.pile.isEmpty else { return false }
+        // Downwind if there is any wind to speak of, and otherwise whichever way it happens to go.
+        let wind = driftNow
+        let direction: CGFloat = abs(wind) > 12 ? (wind > 0 ? 1 : -1) : (Bool.random(using: &rng) ? 1 : -1)
+        let ledge = state.surface.support
+        let length = max(ledge.upperBound - ledge.lowerBound, 1)
+        let reach = min(length * .random(in: configuration.avalancheReach, using: &rng), configuration.avalancheMaxDistance)
+        // About this much of the snow goes over the end.
+        let expected = state.pile.totalArea * reach / length
+        state.avalanche = Avalanche(
+            direction: direction, left: reach,
+            clumpArea: max(configuration.clumpArea, expected / CGFloat(max(configuration.avalancheClumps, 1)))
+        )
+        state.spillCarry.removeAll()
+        piles[owner] = state
+        return true
+    }
+
+    /// Testing aid: sets off the window top with the most snow showing.
+    @discardableResult
+    public mutating func startDeepestAvalanche() -> Bool {
+        var deepest: (owner: Surface.Owner, area: CGFloat)?
+        for (owner, state) in piles {
+            guard case .window = owner, !state.isSliding else { continue }
+            let area = state.visibleArea
+            if area > (deepest?.area ?? 1) { deepest = (owner, area) }
+        }
+        guard let deepest else { return false }
+        return startAvalanche(on: deepest.owner)
+    }
+
+    /// Where powder is flying, since this was last asked.
+    public mutating func drainPowder() -> [Powder] {
+        defer { powder.removeAll(keepingCapacity: true) }
+        return powder
+    }
+
+    /// The drops of meltwater that fell since this was last asked.
+    public mutating func drainMeltDrips() -> [MeltDrip] {
+        defer { meltDrips.removeAll(keepingCapacity: true) }
+        return meltDrips
+    }
+
+    // MARK: - Ice
+
+    /// Icicles grow under a window while it is snowing and snow lies on top of it, faster the
+    /// harder it snows. In a thaw they melt at the pace the snow does.
+    private mutating func growIce(_ dt: CGFloat) {
+        let snowing = configuration.icicles && configuration.intensity > 0 && thawRate == 0 && thawLeft == 0
+        let rate = min(max(configuration.intensity, 0.5), 2.2)
+        let needed = configuration.icicleSnow
+        let lying = piles
+        var melt = iceMeltRate
+        // Clearing the snow takes the icicles with it, and so does switching them off.
+        if thawLeft > 0 { melt = max(melt, 44 / max(thawDuration, 0.05)) }
+        if !configuration.icicles { melt = max(melt, 8) }
+        guard snowing || !ice.rows.isEmpty else { return }
+        ice.step(
+            deltaTime: dt,
+            growth: { owner in
+                guard snowing, let state = lying[owner] else { return 0 }
+                return Self.shownDepth(of: state) >= needed ? rate : 0
+            },
+            melt: melt,
+            surfaces: surfaces
+        )
+    }
+
+    /// How deep the snow lies, on average, along what can be seen of an edge.
+    private static func shownDepth(of state: PileState) -> CGFloat {
+        var shown: CGFloat = 0
+        for columns in state.exposedColumns { shown += CGFloat(columns.count) }
+        guard shown > 0 else { return 0 }
+        return state.pile.area(in: state.exposedColumns) / (shown * state.pile.configuration.columnWidth)
+    }
+
+    /// Testing aid: icicles at once under every window with snow enough on top of it to grow
+    /// them, the longest that share of its full length.
+    public mutating func layDownIce(share: CGFloat = 1) {
+        let needed = configuration.icicleSnow
+        let snowy = piles.filter { Self.shownDepth(of: $0.value) >= needed }.map(\.key)
+        ice.layDown(share: share, under: Set(snowy))
+    }
+
+    /// The icicles that broke off since this was last asked.
+    public mutating func drainShards() -> [IceField.Shard] {
+        ice.drainShards()
+    }
+
+    /// The drops that fell from melting icicles since this was last asked.
+    public mutating func drainIceDrips() -> [IceField.Drip] {
+        ice.drainDrips()
+    }
+
+    /// How deep the deepest settled snow is anywhere, in points.
+    public var deepestSnow: CGFloat {
+        var deepest: CGFloat = 0
+        for state in piles.values {
+            if let most = state.pile.heights.max() { deepest = max(deepest, most) }
+        }
+        return deepest
+    }
+
+    /// Whether anything that has settled is on the move: riding a window, slipping on it, or sliding off.
+    public var hasMotion: Bool {
+        piles.values.contains { $0.motion != nil || $0.avalanche != nil } || ice.rows.values.contains { $0.isInMotion }
     }
 
     /// Shakes the loose snow a pile owes into the air, once there is enough of it to make a clump.
@@ -1295,6 +1567,7 @@ public struct SnowSimulation {
     }
 
     private mutating func thawPiles(_ dt: CGFloat) {
+        if thawRate > 0 { thawSteadily(dt) }
         guard thawLeft > 0 else { return }
         let part = min(dt, thawLeft)
         thawLeft -= part
@@ -1314,6 +1587,51 @@ public struct SnowSimulation {
             }
             piles[owner] = state
         }
+    }
+
+    /// The slow thaw of weather that snow does not keep in: every pile goes down at `thawRate`,
+    /// and the meltwater drips off the ends of the window tops. A pile that has melted right
+    /// away is forgotten.
+    private mutating func thawSteadily(_ dt: CGFloat) {
+        for owner in Array(piles.keys) {
+            guard var state = piles[owner] else { continue }
+            let melted = state.pile.melt(by: thawRate * dt)
+            guard melted > 0 else {
+                if state.pile.isEmpty, state.motion == nil, state.avalanche == nil { piles[owner] = nil }
+                continue
+            }
+            // Only the outline changes, and slowly: it is redrawn at the pace growing snow is.
+            state.revision += 1
+            state.meltOwed += melted
+            state.nextDrip -= dt
+            if state.meltOwed >= 26, state.nextDrip <= 0, owner != .ground {
+                state.meltOwed = 0
+                state.nextDrip = .random(in: 0.3...0.95, using: &rng)
+                drip(from: state.surface)
+            }
+            piles[owner] = state
+        }
+    }
+
+    /// A drop of meltwater runs round one corner of an edge and falls.
+    private mutating func drip(from surface: Surface) {
+        let support = surface.support
+        let atRight = Bool.random(using: &rng)
+        // A corner that cannot be seen drips unseen.
+        if atRight {
+            guard let last = surface.exposed.last, last.upperBound >= support.upperBound - 1 else { return }
+        } else {
+            guard let first = surface.exposed.first, first.lowerBound <= support.lowerBound + 1 else { return }
+        }
+        let x = atRight
+            ? max(support.upperBound, surface.originX + surface.width) + 1.5
+            : min(support.lowerBound, surface.originX) - 1.5
+        guard x > 0, x < size.width else { return }
+        let start = CGPoint(x: x, y: surface.y - 2)
+        let landing = RainWater.landing(
+            from: start, velocity: .zero, gravity: 1700, surfaces: surfaces, ignoring: surface.owner, bottom: -20
+        )
+        meltDrips.append(MeltDrip(start: start, end: landing.point, duration: landing.time, lands: landing.owner != nil))
     }
 
     /// Testing aid: lays snow `depth` points deep along every visible stretch of every window top,

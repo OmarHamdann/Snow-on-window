@@ -160,6 +160,34 @@ final class SnowmanStage {
         var shownLean: CGFloat = 0
         /// The size a single snowball's window was last fitted to.
         var fittedRadius: CGFloat = 0
+        /// A snowman's parts that melt each in their own way.
+        var parts: Parts?
+        /// How far a snowman has melted: from 0, whole, to 1, a heap of slush with its hat on top.
+        var melt = Ramp()
+        /// How far what it left has dried up: at 1 there is nothing more to see.
+        var dry = Ramp()
+        /// How much snow has settled on its hat, as a share of all that will lie there.
+        var cap = Ramp()
+        /// Melted and dried up. Its window is put away until the snow comes back.
+        var isAway = false
+    }
+
+    /// The layers of a snowman that melt each in their own way.
+    private struct Parts {
+        /// The balls, the face, the scarf and the arms: they sink and spread.
+        let trunk: CALayer
+        /// What is left when it has gone, and the layer that fades that out as it dries up.
+        let slush: CALayer
+        let slushHolder: CALayer
+        /// The hat comes down with the head, and tips over at the last.
+        let hatCarrier: CALayer
+        let hat: CALayer
+        /// The snow on the hat.
+        let cap: CALayer
+        /// How far above its feet the hat sits, and where the top of the hat is in its picture,
+        /// both at the standard size.
+        let headHeight: CGFloat
+        let hatTop: CGPoint
     }
 
     private let settings: Settings
@@ -179,6 +207,15 @@ final class SnowmanStage {
     private var isVisible = false
     private var hidesFromScreenCapture: Bool
     private var saveTimer: Timer?
+    /// Seconds a snowman takes to melt in the weather there is now. Nil while it is cold enough
+    /// for snow to keep.
+    private var thawTime: CGFloat?
+    /// Seconds the puddle a melted snowman leaves takes to dry up. Nil while it stays, as in the rain.
+    private var dryTime: CGFloat?
+    /// How hard it is snowing, for the snow that settles on hats. Nothing when it is not.
+    private var snowfall: CGFloat = 0
+    /// Looks in once a second while anything is melting, drying up or growing back.
+    private var thawTimer: Timer?
 
     /// Whether sweeping the pointer through settled snow rolls it into snowballs.
     var sweepsSnow = true {
@@ -237,6 +274,9 @@ final class SnowmanStage {
 
     /// Where a snowman's feet are within its picture, at the standard size.
     private static let snowmanFeet = CGPoint(x: 44, y: 6)
+    /// Clear height above a snowman's picture inside its window, at the standard size: room for
+    /// the snow that settles on its hat, and for it to hop.
+    private static let headroom: CGFloat = 16
     /// The radius of a standard snowman's bottom ball, which it rocks on.
     private static let snowmanBase = SnowmanBuild.Shape().radii.first ?? 25
     private static let fallGravity: CGFloat = 2600
@@ -250,6 +290,8 @@ final class SnowmanStage {
     private static let newBallDrop: CGFloat = 50
     /// A window going up or down faster than this, in points per second, jolts what stands on it into a hop.
     private static let joltingSpeed: CGFloat = 700
+    /// A snowman rocked further over than this, in radians, loses the snow off its hat.
+    private static let capLosingLean: CGFloat = 0.12
 
     init(settings: Settings) {
         self.settings = settings
@@ -271,6 +313,8 @@ final class SnowmanStage {
         } else {
             physicsTimer?.invalidate()
             physicsTimer = nil
+            thawTimer?.invalidate()
+            thawTimer = nil
             field.removeAll()
             followed.removeAll()
         }
@@ -323,6 +367,8 @@ final class SnowmanStage {
         touched[id] = CACurrentMediaTime()
         // It falls from where it appears onto the snow below.
         launch(id, velocity: .zero, fragile: false)
+        // And does not last, if it is not cold enough.
+        if thawTime != nil { wakeThaw() }
     }
 
     /// Where along the bottom of a screen snowmen and stacks of snowballs stand already, so that
@@ -343,7 +389,7 @@ final class SnowmanStage {
     /// whatever else walks about there to go round.
     func footprints() -> [(owner: Surface.Owner, stretch: ClosedRange<CGFloat>)] {
         standing.values.compactMap { piece in
-            guard let owner = piece.perch, !piece.isCovered, !piece.isCarried else { return nil }
+            guard let owner = piece.perch, !piece.isCovered, !piece.isCarried, !isSlush(piece) else { return nil }
             let half = max((piece.panel.frame.width - piece.room * 2) / 2, 4)
             return (owner, (piece.spot.x - half)...(piece.spot.x + half))
         }
@@ -400,6 +446,8 @@ final class SnowmanStage {
         isVisible = false
         physicsTimer?.invalidate()
         physicsTimer = nil
+        thawTimer?.invalidate()
+        thawTimer = nil
         sync()
         updateSweeping()
         field.removeAll()
@@ -428,7 +476,18 @@ final class SnowmanStage {
             let scale = snowman.relativeSize
             let size = CGSize(width: Artwork.snowmanSize.width * scale, height: Artwork.snowmanSize.height * scale)
             let origin = PlacedCharacter.visibleOrigin(for: snowman.origin, size: size, screens: screens)
-            standing[snowman.id] = makeSnowman(snowman, at: origin)
+            var made = makeSnowman(snowman, at: origin, shown: thawTime == nil)
+            let now = CACurrentMediaTime()
+            if thawTime != nil {
+                // It melted while nobody was looking, and is back when the snow is.
+                made.melt.set(1, at: CGFloat(now))
+                made.dry.set(1, at: CGFloat(now))
+                made.isAway = true
+            } else {
+                growCap(&made, at: CGFloat(now))
+            }
+            standing[snowman.id] = made
+            showThaw(made, at: now)
             added = true
         }
         if hidesFromScreenCapture != settings.hidesFromScreenCapture {
@@ -477,13 +536,17 @@ final class SnowmanStage {
         return (panel, view)
     }
 
-    private func makeSnowman(_ snowman: PlacedCharacter, at origin: CGPoint) -> Standing {
+    /// - Parameter shown: False for one that is made already melted away: its window stays out of sight.
+    private func makeSnowman(_ snowman: PlacedCharacter, at origin: CGPoint, shown: Bool = true) -> Standing {
         let scale = snowman.relativeSize
         let base = Artwork.snowmanSize
         let size = CGSize(width: base.width * scale, height: base.height * scale)
-        // Its window is wider than its picture, so that it has room to lean either way.
+        // Its window is wider than its picture, so that it has room to lean either way, and a
+        // little taller, for the snow on its hat.
         let room = Self.leaningRoom(forHeight: size.height)
-        let frame = NSRect(x: origin.x - room, y: origin.y, width: size.width + room * 2, height: size.height)
+        let frame = NSRect(
+            x: origin.x - room, y: origin.y, width: size.width + room * 2, height: size.height + Self.headroom * scale
+        )
         let (panel, view) = makePanel(frame: frame, id: snowman.id) {
             L10n.text("snowman.remove", "Remove Snowman")
         }
@@ -511,6 +574,26 @@ final class SnowmanStage {
         figure.anchorPoint = CGPoint(x: Self.snowmanFeet.x / base.width, y: Self.snowmanFeet.y / base.height)
         figure.position = Self.snowmanFeet
 
+        // What is left of it when it has melted lies under everything else, and shows as the rest goes.
+        let slushHolder = CALayer()
+        slushHolder.actions = CALayer.noImplicitAnimations
+        slushHolder.frame = figure.bounds
+        let slush = CALayer()
+        slush.actions = CALayer.noImplicitAnimations
+        slush.contents = Artwork.snowmanSlush(variant: snowman.variant)
+        slush.frame = figure.bounds
+        slush.opacity = 0
+        slushHolder.addSublayer(slush)
+        figure.addSublayer(slushHolder)
+
+        // The balls, the face, the scarf and the arms melt together: they sink and spread about its feet.
+        let trunk = CALayer()
+        trunk.actions = CALayer.noImplicitAnimations
+        trunk.bounds = figure.bounds
+        trunk.anchorPoint = figure.anchorPoint
+        trunk.position = Self.snowmanFeet
+        figure.addSublayer(trunk)
+
         // The raised arm is a layer of its own behind the body, hinged at the shoulder, so it can wave.
         let arm = CALayer()
         arm.actions = CALayer.noImplicitAnimations
@@ -519,13 +602,35 @@ final class SnowmanStage {
         let shoulder = Artwork.snowmanShoulder
         arm.anchorPoint = CGPoint(x: shoulder.x / base.width, y: shoulder.y / base.height)
         arm.position = shoulder
-        figure.addSublayer(arm)
+        trunk.addSublayer(arm)
 
         let body = CALayer()
         body.actions = CALayer.noImplicitAnimations
-        body.contents = Artwork.snowman(variant: snowman.variant, raisedArm: false)
+        body.contents = Artwork.snowman(variant: snowman.variant, raisedArm: false, hat: false)
         body.frame = figure.bounds
-        figure.addSublayer(body)
+        trunk.addSublayer(body)
+
+        // The hat is a layer of its own too. It does not melt: it comes down with the head, tips
+        // over, and ends up lying on the heap.
+        let look = abs(snowman.variant) % Artwork.snowmanVariants
+        let hatBase = Artwork.snowmanHatBase[look]
+        let hatCarrier = CALayer()
+        hatCarrier.actions = CALayer.noImplicitAnimations
+        hatCarrier.frame = figure.bounds
+        let hat = CALayer()
+        hat.actions = CALayer.noImplicitAnimations
+        hat.contents = Artwork.snowmanHat(variant: snowman.variant)
+        hat.bounds = figure.bounds
+        hat.anchorPoint = CGPoint(x: Self.snowmanFeet.x / base.width, y: hatBase / base.height)
+        hat.position = CGPoint(x: Self.snowmanFeet.x, y: hatBase)
+        hatCarrier.addSublayer(hat)
+        figure.addSublayer(hatCarrier)
+
+        // And the snow that settles on the hat, which starts as nothing.
+        let seat = Artwork.snowmanHatTops[look]
+        let cap = SnowCapLayer.make(width: seat.width)
+        cap.position = CGPoint(x: seat.x, y: seat.y)
+        hat.addSublayer(cap)
 
         // Rocks very slightly. The system runs this; it costs the app nothing.
         let sway = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -549,12 +654,17 @@ final class SnowmanStage {
         rocker.addSublayer(figure)
         sizer.addSublayer(rocker)
         view.layer?.addSublayer(sizer)
-        panel.orderFrontRegardless()
+        if shown { panel.orderFrontRegardless() }
         let feet = CGPoint(x: Self.snowmanFeet.x * scale + room, y: Self.snowmanFeet.y * scale)
-        return Standing(
+        var made = Standing(
             panel: panel, sizer: sizer, rocker: rocker, figure: figure, kind: .snowman, arm: arm,
             feet: feet, spot: CGPoint(x: frame.minX + feet.x, y: frame.minY + feet.y), scale: scale, room: room
         )
+        made.parts = Parts(
+            trunk: trunk, slush: slush, slushHolder: slushHolder, hatCarrier: hatCarrier, hat: hat, cap: cap,
+            headHeight: hatBase - Self.snowmanFeet.y, hatTop: CGPoint(x: seat.x, y: seat.y)
+        )
+        return made
     }
 
     /// The clear width something that tall needs at each side to lean as far as it can before it goes over.
@@ -685,6 +795,11 @@ final class SnowmanStage {
     /// it and whatever it is on can shake it. Its rocking, if it is rocking, goes on.
     private func enroll(_ id: String) {
         guard let piece = standing[id], !piece.isCarried, piece.fall == nil, !piece.isCovered else { return }
+        // A snowman that has gone to slush is in nothing's way.
+        guard !isSlush(piece) else {
+            withdraw(id)
+            return
+        }
         switch piece.kind {
         case .snowman:
             var stander = SnowballField.Stander.snowman(feet: piece.spot, scale: piece.scale, on: piece.perch)
@@ -813,6 +928,8 @@ final class SnowmanStage {
         case .struck(let id, let speed):
             // It flinches, and a snowman throws up its arm.
             if speed > 500 { land(id, hard: true) }
+            // And the snow is knocked off its hat.
+            if speed > 300 { dropCap(id) }
             wave(id)
             touched[id] = now
 
@@ -872,6 +989,8 @@ final class SnowmanStage {
         let wasSnowman = !looseOrder.contains(id)
         looseOrder.removeAll { $0 == id }
         discard(id)
+        // The snowballs it came apart into do not last, if it is not cold enough.
+        if thawTime != nil { wakeThaw() }
         // Last, because saving it tells the rest of the app, which may look at the stage again.
         if wasSnowman { settings.snowmen = settings.snowmen.filter { $0.id != id } }
     }
@@ -959,6 +1078,8 @@ final class SnowmanStage {
         }
         piece.shownLean = lean
         standing[id] = piece
+        // Rocked that far, it loses the snow off its hat.
+        if abs(lean) > Self.capLosingLean { dropCap(id) }
     }
 
     // MARK: - What a piece stands on
@@ -999,6 +1120,7 @@ final class SnowmanStage {
                 guard now - (lastHop[id] ?? 0) > 0.55, field.balls[id]?.isAirborne != true else { continue }
                 lastHop[id] = now
                 hop(piece)
+                dropCap(id)
             }
         }
         wakeIfBusy()
@@ -1138,7 +1260,7 @@ final class SnowmanStage {
 
     private func show(_ id: String) {
         guard let piece = standing[id] else { return }
-        if isVisible, !piece.isCovered {
+        if isVisible, !piece.isCovered, !piece.isAway {
             if !piece.panel.isVisible { piece.panel.orderFrontRegardless() }
         } else if piece.panel.isVisible {
             piece.panel.orderOut(nil)
@@ -1169,7 +1291,8 @@ final class SnowmanStage {
         piece.perchOrigin = CGPoint(x: surface.originX, y: surface.y)
         piece.perchWidth = surface.width
         piece.isCovered = false
-        if drop > 1.5 {
+        // What is left of a melted snowman has nothing to fall with: it is simply found lower down.
+        if drop > 1.5, !isSlush(piece) {
             standing[id] = piece
             fall(id, by: drop)
             return
@@ -1224,6 +1347,7 @@ final class SnowmanStage {
         guard let piece = standing[id] else { return }
         let hard = distance > 60
         land(id, hard: hard)
+        if distance > 12 { dropCap(id) }
         if let owner = piece.perch, distance > 12 {
             // It thumps down into the snow, and some of it flies.
             let reach = (piece.panel.frame.width - piece.room * 2) * 0.3
@@ -1260,6 +1384,8 @@ final class SnowmanStage {
 
     private func grab(_ id: String) {
         guard var piece = standing[id] else { return }
+        // There is nothing of a melted snowman to take hold of.
+        guard !isSlush(piece) else { return }
         piece.fall?.invalidate()
         piece.fall = nil
         // Taken from where it is seen to be, and standing straight in the hand.
@@ -1281,6 +1407,8 @@ final class SnowmanStage {
         touched[id] = CACurrentMediaTime()
         carrySamples.removeAll()
         guard case .snowman = piece.kind else { return }
+        // Picked up, it loses the snow off its hat.
+        dropCap(id)
         // A snowman lifts a little while it is carried.
         let lift = CABasicAnimation(keyPath: "transform.scale")
         lift.fromValue = 1
@@ -1474,7 +1602,8 @@ final class SnowmanStage {
 
     /// A click on a piece: it gives a little jump, a snowman waves, and whatever can rock is set rocking.
     private func poke(_ id: String) {
-        guard let piece = standing[id] else { return }
+        guard let piece = standing[id], !isSlush(piece) else { return }
+        dropCap(id)
         wave(id)
         hop(piece)
         touched[id] = CACurrentMediaTime()
@@ -1505,7 +1634,9 @@ final class SnowmanStage {
 
     /// Starts, stops or re-paces the watching of the pointer.
     private func updateSweeping() {
-        let wanted = isVisible && sweepsSnow ? (pushing == nil ? Self.idleSweepRate : Self.pushingSweepRate) : 0
+        // There is no rolling snowballs out of snow that is melting.
+        let wanted = isVisible && sweepsSnow && thawTime == nil
+            ? (pushing == nil ? Self.idleSweepRate : Self.pushingSweepRate) : 0
         guard wanted != sweepRate else { return }
         sweepRate = wanted
         sweepTimer?.invalidate()
@@ -1699,6 +1830,232 @@ final class SnowmanStage {
         }
     }
 
+    // MARK: - Thawing, growing back, and the snow on their hats
+
+    /// Says what the weather does to things made of snow.
+    ///
+    /// While it is cold enough they stand. In anything milder a snowman melts where it stands,
+    /// down to a heap of slush with its hat lying on top, and loose snowballs melt away. The
+    /// snowmen are not forgotten: when it is cold again, each one grows back in its place.
+    /// - Parameters:
+    ///   - seconds: How long a snowman takes to melt. Nil while it is cold enough for snow to keep.
+    ///   - drying: How long the puddle it leaves takes to dry up, taking the hat with it. Nil
+    ///     while it stays, as it does in the rain.
+    func setThaw(over seconds: CGFloat?, drying: CGFloat?) {
+        guard seconds != thawTime || drying != dryTime else { return }
+        thawTime = seconds
+        dryTime = drying
+        guard isVisible else { return }
+        applyThaw()
+        updateSweeping()
+    }
+
+    /// How hard it is snowing, for the snow that settles on hats. Nothing when it is not snowing.
+    func setSnowfall(_ intensity: CGFloat) {
+        guard intensity != snowfall else { return }
+        snowfall = intensity
+        guard isVisible else { return }
+        let now = CACurrentMediaTime()
+        for id in Array(standing.keys) {
+            guard var piece = standing[id], piece.parts != nil else { continue }
+            growCap(&piece, at: CGFloat(now))
+            standing[id] = piece
+            showCap(piece, at: now)
+        }
+    }
+
+    /// Whether a snowman has melted too far to be picked up, or to be in anything's way.
+    private func isSlush(_ piece: Standing) -> Bool {
+        piece.parts != nil && piece.melt.value(at: CGFloat(CACurrentMediaTime())) >= SnowmanMelt.slushFrom
+    }
+
+    /// Sets every snowman melting or growing back, as the weather now has it.
+    private func applyThaw() {
+        let now = CACurrentMediaTime()
+        let time = CGFloat(now)
+        for id in Array(standing.keys) {
+            guard var piece = standing[id], piece.parts != nil else { continue }
+            if let thawTime {
+                piece.melt.head(to: 1, fullTime: thawTime, at: time)
+                // The snow on its hat is the first of it to go.
+                piece.cap.head(to: 0, fullTime: SnowmanMelt.capMeltTime, at: time)
+                // A puddle that was drying up stops when the rain comes back.
+                if dryTime == nil { piece.dry.hold(at: time) }
+            } else {
+                piece.melt.head(to: 0, fullTime: SnowmanMelt.regrowTime, at: time)
+                // Its hat is back first, and it grows up under it.
+                piece.dry.head(to: 0, fullTime: 1.2, at: time)
+                piece.isAway = false
+                growCap(&piece, at: time)
+            }
+            standing[id] = piece
+            show(id)
+            showThaw(piece, at: now)
+        }
+        if thawTime != nil { meltOneLoose() }
+        wakeThaw()
+    }
+
+    private func wakeThaw() {
+        guard isVisible, thawTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.thawTick() }
+        }
+        timer.tolerance = 0.2
+        RunLoop.main.add(timer, forMode: .common)
+        thawTimer = timer
+    }
+
+    /// Once a second, while anything is melting, drying up or growing back: takes what has gone
+    /// to slush out of the way and puts what has grown back in it, starts the puddles drying, and
+    /// puts away what has dried up. The melting itself is drawn by the system.
+    private func thawTick() {
+        let now = CACurrentMediaTime()
+        let time = CGFloat(now)
+        var busy = false
+        for id in Array(standing.keys) {
+            guard var piece = standing[id], piece.parts != nil else { continue }
+            let melted = piece.melt.value(at: time)
+            if melted >= SnowmanMelt.slushFrom {
+                if field.standers[id] != nil { withdraw(id) }
+            } else if thawTime == nil, field.standers[id] == nil {
+                enroll(id)
+            }
+            if thawTime != nil, melted >= 1, !piece.isAway, let dryTime {
+                if piece.dry.value(at: time) >= 1 {
+                    // Nothing left to see: its window is put away until the snow comes back.
+                    piece.isAway = true
+                    standing[id] = piece
+                    show(id)
+                } else {
+                    if !piece.dry.isMoving(at: time) {
+                        piece.dry.head(to: 1, fullTime: dryTime, at: time)
+                        standing[id] = piece
+                        showThaw(piece, at: now)
+                    }
+                    busy = true
+                }
+            }
+            if piece.melt.isMoving(at: time) || piece.dry.isMoving(at: time) { busy = true }
+        }
+        if thawTime != nil, !looseOrder.isEmpty {
+            meltOneLoose()
+            busy = true
+        }
+        if !busy {
+            thawTimer?.invalidate()
+            thawTimer = nil
+        }
+    }
+
+    /// Snowballs do not last in a thaw: one more of them melts away.
+    private func meltOneLoose() {
+        for id in looseOrder where id != pushing {
+            guard let piece = standing[id], !piece.isCarried, field.balls[id]?.isAirborne != true else { continue }
+            melt(id)
+            return
+        }
+    }
+
+    /// Draws a snowman as far melted as it is, and hands the rest of the change to the system.
+    private func showThaw(_ piece: Standing, at now: CFTimeInterval) {
+        guard let parts = piece.parts else { return }
+        let head = parts.headHeight
+        parts.trunk.track(piece.melt, at: now, "transform.scale.y") { SnowmanMelt.height($0) }
+        parts.trunk.track(piece.melt, at: now, "transform.scale.x") { SnowmanMelt.width($0) }
+        parts.trunk.track(piece.melt, at: now, "opacity") { SnowmanMelt.bodyOpacity($0) }
+        parts.slush.track(piece.melt, at: now, "opacity") { SnowmanMelt.slushOpacity($0) }
+        parts.hatCarrier.track(piece.melt, at: now, "transform.translation.y") {
+            -SnowmanMelt.hatDrop($0, headHeight: head)
+        }
+        parts.hat.track(piece.melt, at: now, "transform.rotation.z") { -SnowmanMelt.hatTilt($0) }
+        // What it left dries up: the puddle and the hat go together.
+        parts.slushHolder.track(piece.dry, at: now, "opacity") { SnowmanMelt.remainsOpacity(dried: $0) }
+        parts.hatCarrier.track(piece.dry, at: now, "opacity") { SnowmanMelt.remainsOpacity(dried: $0) }
+        showCap(piece, at: now)
+    }
+
+    private func showCap(_ piece: Standing, at now: CFTimeInterval) {
+        guard let cap = piece.parts?.cap else { return }
+        SnowCapLayer.show(cap, piece.cap, at: now)
+    }
+
+    /// Has snow gather on a snowman's hat for as long as it is snowing, and no more while it is not.
+    private func growCap(_ piece: inout Standing, at time: CGFloat, after delay: CGFloat = 0) {
+        guard piece.parts != nil, thawTime == nil else { return }
+        if let full = SnowCap.fullTime(atIntensity: snowfall, base: SnowCap.snowmanTime) {
+            piece.cap.head(to: 1, fullTime: full, at: time + delay)
+        } else {
+            piece.cap.hold(at: time)
+        }
+    }
+
+    /// The snow on a snowman's hat comes off: it was picked up, poked, jolted, knocked or rocked.
+    /// A moment later more begins to gather.
+    private func dropCap(_ id: String) {
+        guard var piece = standing[id], let parts = piece.parts else { return }
+        let now = CACurrentMediaTime()
+        let share = piece.cap.value(at: CGFloat(now))
+        // A dusting is left where it is.
+        guard share >= SnowCap.leastToFall else { return }
+        piece.cap.set(0, at: CGFloat(now))
+        growCap(&piece, at: CGFloat(now), after: 0.6)
+        standing[id] = piece
+        showCap(piece, at: now)
+        guard !piece.isCovered, !piece.isAway else { return }
+
+        // It slides off one side of the hat in a lump.
+        SnowCapLayer.shed(share, of: parts.cap, into: parts.hat, at: parts.cap.position, drop: 30)
+        // A good heap of it goes in a puff of powder.
+        if share >= SnowCap.puffFrom { onPuff?(hatTop(of: piece)) }
+    }
+
+    /// Where the top of a snowman's hat is seen to be, in AppKit screen coordinates.
+    private func hatTop(of piece: Standing) -> CGPoint {
+        let feet = shownSpot(of: piece)
+        let top = piece.parts?.hatTop ?? CGPoint(x: Self.snowmanFeet.x, y: Artwork.snowmanSize.height)
+        return CGPoint(
+            x: feet.x + (top.x - Self.snowmanFeet.x) * piece.scale, y: feet.y + (top.y - Self.snowmanFeet.y) * piece.scale
+        )
+    }
+
+    /// Developer aid: shows every snowman as far melted as `share`, from 0 to 1, and holds it
+    /// there. Nil hands them back to the weather.
+    func debugMelt(to share: CGFloat?) {
+        let now = CACurrentMediaTime()
+        guard let share else {
+            applyThaw()
+            return
+        }
+        for id in Array(standing.keys) {
+            guard var piece = standing[id], piece.parts != nil else { continue }
+            piece.melt.set(share, at: CGFloat(now))
+            piece.dry.set(0, at: CGFloat(now))
+            piece.isAway = false
+            standing[id] = piece
+            show(id)
+            showThaw(piece, at: now)
+        }
+    }
+
+    /// Developer aid: puts this share of a full cap of snow on every snowman's hat. It then goes on
+    /// gathering, if it is snowing.
+    func debugCap(to share: CGFloat) {
+        let now = CACurrentMediaTime()
+        for id in Array(standing.keys) {
+            guard var piece = standing[id], piece.parts != nil else { continue }
+            piece.cap.set(share, at: CGFloat(now))
+            growCap(&piece, at: CGFloat(now))
+            standing[id] = piece
+            showCap(piece, at: now)
+        }
+    }
+
+    /// Developer aid: knocks the snow off every snowman's hat.
+    func debugDropCaps() {
+        for id in Array(standing.keys) { dropCap(id) }
+    }
+
     // MARK: - Snowballs from the weather
 
     /// One of the weather's own snowballs has landed at `point`, in AppKit screen coordinates. A
@@ -1890,7 +2247,8 @@ final class SnowmanStage {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { continue }
             context.scaleBy(x: scale, y: scale)
-            layer.render(in: context)
+            // As it looks at this moment, part of the way through whatever change it is making.
+            (layer.presentation() ?? layer).render(in: context)
             let kind = looseOrder.contains(id) ? "snowballs" : "snowman"
             if let image = context.makeImage() { pictures.append(("piece\(index)-\(kind)", image)) }
         }
@@ -1993,6 +2351,16 @@ final class SnowmanStage {
             }
             let drawn = piece.drawn == .zero
                 ? "" : String(format: " drawn %+.0f,%+.0f", Double(piece.drawn.dx), Double(piece.drawn.dy))
+            if piece.parts != nil {
+                let time = CGFloat(CACurrentMediaTime())
+                let melted = piece.melt.value(at: time)
+                if melted > 0.005 { doing += String(format: " melted %.0f%%", Double(melted * 100)) }
+                let dried = piece.dry.value(at: time)
+                if dried > 0.005 { doing += String(format: " dried %.0f%%", Double(dried * 100)) }
+                let cap = piece.cap.value(at: time)
+                if cap > 0.005 { doing += String(format: " cap %.0f%%", Double(cap * 100)) }
+                if piece.isAway { doing += " (put away)" }
+            }
             return "\(name): feet at \(Int(feet.x.rounded())),\(Int(feet.y.rounded())) on \(perch)" + doing + drawn
                 + (piece.isCovered ? " (covered)" : "") + (piece.fall != nil ? " (falling)" : "")
                 + (piece.panel.isVisible ? "" : " (hidden)") + (piece.isCarried ? " (in hand)" : "")
@@ -2008,7 +2376,11 @@ final class SnowmanStage {
             }
             return line("snowballs \(sizes)", id)
         }
+        var weather = thawTime.map { String(format: ", thawing over %.0fs", Double($0)) } ?? ""
+        if thawTime != nil { weather += dryTime.map { String(format: ", puddles dry in %.0fs", Double($0)) } ?? ", puddles stay" }
+        if snowfall > 0 { weather += String(format: ", snowing at %.2f", Double(snowfall)) }
+        if thawTimer != nil { weather += ", thaw looked in on" }
         return snowmen + balls + ["field: \(field.balls.count) snowballs, \(field.standers.count) standing, "
-            + (field.isBusy ? "busy" : "at rest") + (physicsTimer == nil ? "" : ", clock running")]
+            + (field.isBusy ? "busy" : "at rest") + (physicsTimer == nil ? "" : ", clock running") + weather]
     }
 }

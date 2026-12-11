@@ -27,6 +27,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     private let throwSnowballItem = NSMenuItem()
     private let flurryItem = NSMenuItem()
     private let sweepItem = NSMenuItem()
+    private let iceItem = NSMenuItem()
     private let autoPloughItem = NSMenuItem()
     private let sendPloughItem = NSMenuItem()
     private let sleighItem = NSMenuItem()
@@ -241,6 +242,11 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             "winter.sweep.tip",
             "Sweep the pointer through settled snow and it rolls up into a snowball, which rolls on when you let it go. Pick one up and let go mid-swing to throw it. Dropped or thrown, it breaks where it lands and falls as snow again."
         )
+        iceItem.title = L10n.text("winter.ice", "Icicles and Frost")
+        iceItem.toolTip = L10n.text(
+            "winter.ice.tip",
+            "While snow lies on a window, icicles grow along its bottom edge. Shake the window and they snap off; move it gently and they stay. In a heavy snowfall, frost creeps in from the corners of the screen."
+        )
         rollSnowballItem.title = L10n.text("winter.rollSnowball", "Roll a Snowball")
         rollSnowballItem.toolTip = L10n.text(
             "winter.rollSnowball.tip",
@@ -289,6 +295,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let snowing = winter.isSnowing()
         snowballsItem.state = settings.throwsSnowballs ? .on : .off
         sweepItem.state = settings.sweepsSnowballs ? .on : .off
+        iceItem.state = settings.iceAndFrost ? .on : .off
         autoPloughItem.state = settings.ploughsDockAutomatically ? .on : .off
         sleighItem.state = settings.sleighVisits ? .on : .off
         sendPloughItem.isEnabled = snowing
@@ -362,6 +369,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         add(autoPloughItem, #selector(toggleAutoPlough))
         add(sendPloughItem, #selector(sendPlough))
         add(clearSnowItem, #selector(clearSnow))
+        add(iceItem, #selector(toggleIce))
         menu.addItem(.separator())
         add(sleighItem, #selector(toggleSleigh))
         add(sendSleighItem, #selector(sendSleigh))
@@ -584,6 +592,10 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func toggleSweep() {
         settings.sweepsSnowballs.toggle()
+    }
+
+    @objc private func toggleIce() {
+        settings.iceAndFrost.toggle()
     }
 
     @objc private func rollSnowball() {

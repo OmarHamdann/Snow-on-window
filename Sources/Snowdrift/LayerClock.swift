@@ -1,4 +1,5 @@
 import QuartzCore
+import SnowCore
 
 /// Ties a simulation's time to a layer's own clock.
 ///
@@ -72,5 +73,29 @@ extension CALayer {
         CATransaction.setDisableActions(true)
         changes()
         CATransaction.commit()
+    }
+
+    /// Draws something that depends on a share which is moving steadily: the whole change, from
+    /// what the share is now to where it is heading, goes to the system as one animation, and the
+    /// app does nothing more about it. Called again when the share changes course.
+    /// - Parameters:
+    ///   - keyPath: What of the layer follows the share, such as `opacity` or `transform.scale.y`.
+    ///   - look: What that is for a share from 0 to 1. It need not be a straight line.
+    func track(_ ramp: Ramp, at now: CFTimeInterval, _ keyPath: String, _ look: (CGFloat) -> CGFloat) {
+        let from = ramp.value(at: CGFloat(now))
+        let to = ramp.target
+        let left = ramp.timeLeft(at: CGFloat(now))
+        let key = "ramp." + keyPath
+        CALayer.withoutAnimation { setValue(look(to), forKeyPath: keyPath) }
+        guard left > 0.02, from != to else {
+            removeAnimation(forKey: key)
+            return
+        }
+        let steps = 16
+        let animation = CAKeyframeAnimation(keyPath: keyPath)
+        animation.values = (0...steps).map { look(from + (to - from) * CGFloat($0) / CGFloat(steps)) }
+        animation.calculationMode = .linear
+        animation.duration = CFTimeInterval(left)
+        add(animation, forKey: key)
     }
 }

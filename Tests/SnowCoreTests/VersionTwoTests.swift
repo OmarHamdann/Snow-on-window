@@ -343,6 +343,8 @@ struct BlownSnowTests {
     private func simulationWithDeepSnow(squall: CGFloat, depth: CGFloat = 26) -> SnowSimulation {
         var configuration = SnowSimulation.Configuration()
         configuration.flakeDensity = 0
+        // These are about wind and thaw. Snow this deep would otherwise slide off by itself.
+        configuration.avalanches = false
         var simulation = SnowSimulation(size: size, configuration: configuration, seed: 42)
         simulation.setSurfaces([ledge, ground])
         simulation.layDown(depth: depth)

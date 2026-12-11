@@ -20,6 +20,8 @@ final class PenguinFigure {
     private let tilt = CALayer()
     private let body = CALayer()
     private let flippers: [CALayer]
+    /// The snow that settles on its head while it is out in it.
+    private let cap: CALayer
 
     /// How far it is turned when it lies on its belly, head first, and how far it is shifted so
     /// that its belly is on the ground and its middle stays about where it was.
@@ -62,6 +64,12 @@ final class PenguinFigure {
             flipper.setAffineTransform(CGAffineTransform(rotationAngle: angle))
             return flipper
         }
+
+        // The snow on its head is part of the body, so that it rises and falls as it breathes.
+        let seat = Artwork.penguinHeadTops[abs(variant) % Artwork.penguinVariants]
+        cap = SnowCapLayer.make(width: seat.width)
+        cap.position = CGPoint(x: seat.x, y: seat.y)
+        body.addSublayer(cap)
 
         carrier.addSublayer(slider)
         slider.addSublayer(facer)
@@ -151,7 +159,8 @@ final class PenguinFigure {
     // MARK: - Flippers
 
     /// Flaps its flippers for `seconds`, then lets them hang.
-    func flap(for seconds: CFTimeInterval) {
+    /// - Parameter delay: Seconds from now until it starts.
+    func flap(for seconds: CFTimeInterval, after delay: CFTimeInterval = 0) {
         let beats = max(2, Int((seconds / 0.2).rounded()))
         for (index, flipper) in flippers.enumerated() {
             let wide = Self.wideAngles[index]
@@ -165,6 +174,7 @@ final class PenguinFigure {
             animation.values = values
             animation.calculationMode = .cubic
             animation.duration = seconds
+            if delay > 0 { animation.beginTime = flipper.convertTime(CACurrentMediaTime(), from: nil) + delay }
             flipper.add(animation, forKey: "flap")
         }
     }
@@ -353,6 +363,78 @@ final class PenguinFigure {
         facer.add(pop, forKey: "appear")
     }
 
+    // MARK: - Away, and back again
+
+    /// A hop, and it is gone: off to wherever penguins go when it is not cold enough for them.
+    /// - Parameter delay: Seconds from now until it goes. Until then it carries on as it was.
+    func leave(after delay: CFTimeInterval) {
+        let jump = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        jump.values = [0, 16, 22]
+        jump.keyTimes = [0, 0.6, 1]
+        let shrink = CAKeyframeAnimation(keyPath: "transform.scale")
+        shrink.values = [1, 1.06, 0.1]
+        shrink.keyTimes = [0, 0.5, 1]
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1, 1, 0]
+        fade.keyTimes = [0, 0.6, 1]
+        let going = CAAnimationGroup()
+        going.animations = [jump, shrink, fade]
+        going.duration = 0.4
+        going.beginTime = slider.convertTime(CACurrentMediaTime(), from: nil) + delay
+        // Once gone it stays gone, until it is taken away or called back.
+        going.fillMode = .forwards
+        going.isRemovedOnCompletion = false
+        slider.add(going, forKey: "leave")
+        flap(for: 0.5, after: max(delay - 0.25, 0))
+    }
+
+    /// Called back before it had gone, or after: it is there again.
+    func cancelLeaving() {
+        slider.removeAnimation(forKey: "leave")
+    }
+
+    /// It is back: nowhere to be seen until its moment comes, and then it pops into being.
+    /// - Parameter delay: Seconds from now until it shows.
+    func comeBack(after delay: CFTimeInterval) {
+        let pop = CAKeyframeAnimation(keyPath: "transform.scale")
+        pop.values = [0.2, 1.12, 1]
+        pop.keyTimes = [0, 0.7, 1]
+        let show = CAKeyframeAnimation(keyPath: "opacity")
+        show.values = [0, 1, 1]
+        show.keyTimes = [0, 0.3, 1]
+        let coming = CAAnimationGroup()
+        coming.animations = [pop, show]
+        coming.duration = 0.24
+        coming.beginTime = slider.convertTime(CACurrentMediaTime(), from: nil) + delay
+        // Until it begins, it shows as the animation starts: not at all.
+        coming.fillMode = .backwards
+        slider.add(coming, forKey: "comeBack")
+    }
+
+    // MARK: - Snow on its head
+
+    /// Draws the snow on its head as much as there is, and leaves the system to draw it gathering.
+    func showCap(_ snow: Ramp, at now: CFTimeInterval) {
+        SnowCapLayer.show(cap, snow, at: now)
+    }
+
+    /// The snow comes off its head in a lump, which falls where the penguin was and not along with it.
+    /// - Parameter share: How much of a full cap there was.
+    func shedCap(_ share: CGFloat) {
+        guard let board = carrier.superlayer else { return }
+        SnowCapLayer.shed(share, of: cap, into: board, at: board.convert(cap.position, from: body), drop: 26)
+    }
+
+    /// Shakes itself from side to side, the way it gets the snow off.
+    func shake() {
+        let wiggle = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        wiggle.values = [0, -0.17, 0.17, -0.14, 0.14, -0.08, 0]
+        wiggle.duration = 0.55
+        // On top of however it is standing.
+        wiggle.isAdditive = true
+        tilt.add(wiggle, forKey: "shake")
+    }
+
     // MARK: - Helpers
 
     /// Something that speeds up or slows down steadily, as a timing curve: exact, not a likeness.
@@ -400,7 +482,8 @@ final class PenguinFigure {
             context.translateBy(
                 x: -layer.bounds.width * layer.anchorPoint.x, y: -layer.bounds.height * layer.anchorPoint.y
             )
-            layer.render(in: context)
+            // As it looks at this moment, part of the way through whatever change it is making.
+            (layer.presentation() ?? layer).render(in: context)
             context.restoreGState()
         }
         return context.makeImage()

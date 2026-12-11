@@ -388,6 +388,24 @@ final class OverlayManager {
                     }
                 } else if parts.count == 2, parts[0] == "gusts" {
                     settings.gustyWind = parts[1] == "on"
+                } else if parts.count == 2, parts[0] == "ice" {
+                    // "ice=on" and "ice=off": the Icicles and Frost setting.
+                    settings.iceAndFrost = parts[1] == "on"
+                } else if parts.count == 2, parts[0] == "snowmen", parts[1].hasPrefix("melt@") {
+                    // "snowmen=melt@0.5" shows every snowman half melted and holds it there;
+                    // "snowmen=melt@off" hands them back to the weather.
+                    self?.snowmen.debugMelt(to: Double(parts[1].dropFirst(5)).map { CGFloat($0) })
+                } else if parts.count == 2, parts[0] == "snowmen", parts[1].hasPrefix("cap@"),
+                          let share = Double(parts[1].dropFirst(4)) {
+                    // "snowmen=cap@0.8": that share of a full cap of snow on every snowman's hat.
+                    self?.snowmen.debugCap(to: CGFloat(share))
+                } else if change == "snowmen=shed" {
+                    // Knocks the snow off every snowman's hat.
+                    self?.snowmen.debugDropCaps()
+                } else if parts.count == 2, parts[0] == "penguins", parts[1].hasPrefix("cap@"),
+                          let share = Double(parts[1].dropFirst(4)) {
+                    // "penguins=cap@0.8": that share of a full cap of snow on every penguin's head.
+                    self?.penguins.debugCap(to: CGFloat(share))
                 } else if parts.count == 2, parts[0] == "rhythm" {
                     if let rhythm = WeatherRhythm(rawValue: parts[1]) {
                         settings.weatherRhythm = rhythm
@@ -534,7 +552,10 @@ final class OverlayManager {
 
     /// The choices from Settings that individual kinds of weather act on.
     private var effectOptions: EffectOptions {
-        EffectOptions(lightning: settings.lightning, reactsToPointer: settings.pointerPlay, gusts: settings.gustyWind)
+        EffectOptions(
+            lightning: settings.lightning, reactsToPointer: settings.pointerPlay, gusts: settings.gustyWind,
+            ice: settings.iceAndFrost, strength: settings.intensity
+        )
     }
 
     /// Snowmen stand on the same edges the snow lands on. This hands them the latest ones from every screen.
@@ -808,11 +829,23 @@ final class OverlayManager {
 
     /// Brings the extras in line with the settings and with whether it is snowing.
     private func updateExtras() {
-        // Snowmen are out while the weather is snow and the overlay is showing.
+        // Things made of snow stand for as long as it is cold enough, which it is in snow and in
+        // hail. In anything milder the snowmen melt where they stand, and what they leave dries up
+        // as the rain water does. They grow back when it is cold again.
+        let showing = settings.isEnabled && !plan.hidesOverlay
+        let falling = isSnowing ? CGFloat(settings.intensity) : 0
         snowmen.sweepsSnow = settings.sweepsSnowballs
-        snowmen.setVisible(settings.isEnabled && settings.effect == .snow && !plan.hidesOverlay)
-        // Penguins too. The edges are handed over again, for they are not kept up while it is not snowing.
-        penguins.setVisible(settings.isEnabled && settings.effect == .snow && !plan.hidesOverlay)
+        snowmen.setThaw(
+            over: Handover.snow(under: settings.effect).lifetime,
+            drying: Handover.water(under: settings.effect).lifetime
+        )
+        snowmen.setVisible(showing)
+        snowmen.setSnowfall(falling)
+        // Penguins are out in the cold too. When it turns mild they hop off, and come back with it.
+        // The edges are handed over again, for they are not kept up while there are none about.
+        penguins.setAway(!Handover.isFreezing(settings.effect))
+        penguins.setVisible(showing)
+        penguins.setSnowfall(falling)
         penguins.setAwake(plan.isRunning)
         penguins.setSurfaces(snowmen.edges)
         controllers.values.forEach { $0.setPloughsAutomatically(settings.ploughsDockAutomatically) }

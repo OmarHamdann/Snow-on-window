@@ -4,6 +4,16 @@ A menu bar app for macOS that draws weather over your desktop. Snow falls in fro
 
 "Snowdrift" and the bundle identifier `local.snowdrift.Snowdrift` are working placeholders. Change both before giving the app to anyone (see [Releasing](#releasing)).
 
+## New since version 2
+
+This is round one of version 3. The app still calls itself 2.0.0 until the rest is done.
+
+- **Rain that collects.** Rain no longer vanishes where it lands. It lies as a film of water along your window tops and the Dock, drips off the ends, gathers in puddles on the bottom of the screen, flies off as spray when you flick or shake the window, and dries up after the rain (see [Rain that collects](#rain-that-collects)).
+- **Icicles and frost.** Icicles grow under a window that has snow lying on top. Move the window as you ordinarily would and they hang on; jerk it and the longest snap off; shake it and nearly all of them come down. In a heavy fall, frost creeps in from the corners of the screen (see [Icicles and frost](#icicles-and-frost)).
+- **Weather that hands over.** Changing the weather no longer wipes the screen clean. The old weather stops falling, and what it left lying is at the mercy of the new: rain washes the snow away, a snowman left out in the rain melts down to a patch of slush with its hat on top, the first snow covers the fallen leaves, and rain water freezes when it turns cold (see [When the weather changes](#when-the-weather-changes)).
+- **Avalanches.** A window top that is nearly full of snow lets go by itself sooner or later, and most of the snow slides off one end with a puff of powder.
+- **Snow caps.** Snow settles on a snowman's hat, and on a penguin's head until it shakes it off (see [Avalanches and snow caps](#avalanches-and-snow-caps)).
+
 ## New in version 2
 
 - **Penguins.** A penguin drops in and makes itself at home on your window tops, the Dock and the bottom of the screen. It waddles about, flaps, watches the pointer, rides along on a window you move, and slides away on its belly if you jerk the window from under it. Pick it up, put it down, or bowl it over with a snowball (see [Penguins](#penguins)).
@@ -21,6 +31,9 @@ A menu bar app for macOS that draws weather over your desktop. Snow falls in fro
 - **Weather that plays with the pointer:** leaves and petals are swept into the air as the pointer brushes past, and fireflies gather round it when it rests.
 - **Settles on real things:** window tops, desktop widgets, the Dock and the bottom of the screen. Close a window and what was on it falls.
 - **Holds on like the real thing:** what has settled on a window stays on it when the window moves, is resized, or goes behind another window. How hard you move the window is what counts, not how far (see [Snow on a moving window](#snow-on-a-moving-window)).
+- **Rain that collects:** a film of water on window tops and the Dock that drips from the ends, puddles on the bottom of the screen, and spray when a wet window is flicked (see [Rain that collects](#rain-that-collects)).
+- **Icicles and frost** in the snow: icicles under snowy windows that break off only when the window is jerked or shaken, and frost in the corners of the screen in a heavy fall (see [Icicles and frost](#icicles-and-frost)).
+- **One kind of weather gives way to the next:** snow thaws in the rain, puddles freeze in the snow, fallen leaves are covered by it, and snowmen melt and grow back (see [When the weather changes](#when-the-weather-changes)).
 - **Intensity and wind** sliders, gusts that come and go by themselves, and an on/off switch for each screen.
 - **Winter extras** while it snows: click anywhere to throw a snowball, a snowplough that clears the Dock, a sleigh that flies past now and then, penguins, and snowmen. Sweep the pointer through settled snow and it rolls up into a snowball; stack three and you have a snowman. Or have one built for you, from three snowballs that roll in and stack up. Drag a snowman anywhere: let go over a window and it stands on the window and rides along with it.
 - **Snowballs and snowmen with weight:** a snowball falls, rolls on until the snow slows it, runs into other snowballs, and goes off the end of whatever it is on. One that comes down hard breaks, and what it was made of falls as snow and settles again. A snowman rocks when its window is moved or a snowball hits it; hit or shaken hard enough it goes over and comes apart into snowballs (see [Snowballs and snowmen](#snowballs-and-snowmen)).
@@ -69,7 +82,7 @@ The app built this way is signed "ad hoc": it runs on the Mac that built it. To 
 - **Hide from screenshots and screen sharing.** On by default, so the weather stays out of your screenshots and calls where macOS allows it.
 - **Language.** Follows your Mac, or pick English or Arabic. The change shows at once.
 
-**Snowmen** stand in front of everything, on the bottom of the screen, the Dock or the top of a window. Choose **Build a Snowman** to have one rolled together. Drag one to move it: wherever you let go, it drops onto whatever is below. One standing on a window rides along when the window moves, steps out of sight while its spot is covered by another window, and drops down if the window is closed. Click a snowman for a wave; right-click it to remove it. They are out only while it snows, and remember where you left them.
+**Snowmen** stand in front of everything, on the bottom of the screen, the Dock or the top of a window. Choose **Build a Snowman** to have one rolled together. Drag one to move it: wherever you let go, it drops onto whatever is below. One standing on a window rides along when the window moves, steps out of sight while its spot is covered by another window, and drops down if the window is closed. Click a snowman for a wave; right-click it to remove it. They stand for as long as it is cold, which it is in snow and in hail. In any other weather they melt where they stand, and they grow back when it is cold again (see [When the weather changes](#when-the-weather-changes)). They remember where you left them.
 
 **Rolling your own.** Once some snow has settled, sweep the pointer sideways through it, along the Dock, the bottom of the screen or the top of a window. No clicking: the snow rolls up into a ball in front of the pointer, and the ball grows as you keep going, taking the snow it passes over with it. Come at a ball from the other side and you push it back the other way. Stop pushing and it rolls on a little by itself; push it off the end of a window and it falls to whatever is below.
 
@@ -81,7 +94,7 @@ A snowball can also be picked up with the mouse:
 - **Let go in the air** and it drops, and breaks where it lands. To put a ball down in one piece, let go while it is resting on the snow or on another ball.
 - **Let go while dragging it along the snow** and it rolls on at the speed your hand was going.
 
-A short brush through the snow does nothing; a ball forms only after a sweep of some length, so ordinary pointer movement does not litter the screen. Snowballs left alone melt after a while (tiny ones within a minute), and all of them melt when the snow stops or the app quits. **Roll Snowballs with the Pointer** in Winter Extras switches the sweeping off; **Roll a Snowball** drops a ready-made one.
+A short brush through the snow does nothing; a ball forms only after a sweep of some length, so ordinary pointer movement does not litter the screen. Snowballs left alone melt after a while (tiny ones within a minute). When the weather turns to anything milder than snow or hail they melt one after another, a second apart, and all of them go when the weather is switched off or the app quits. **Roll Snowballs with the Pointer** in Winter Extras switches the sweeping off; **Roll a Snowball** drops a ready-made one.
 
 ### Scenes and automatic weather
 
@@ -106,13 +119,14 @@ Following the seasons goes by this Mac's clock and calendar, and by the region c
 
 ### Penguins
 
-Penguins are out while it snows, up to six at a time, each dressed a little differently. Choose **Add a Penguin** in Winter Extras and one drops in near the middle of the screen; with the keyboard shortcut it drops onto whatever is below the pointer.
+Penguins are out in the cold, which means in snow and in hail, up to six at a time, each dressed a little differently. While it is snowing, choose **Add a Penguin** in Winter Extras and one drops in near the middle of the screen; with the keyboard shortcut it drops onto whatever is below the pointer. When the weather turns to anything milder they hop away one after another, and they come back when it is cold again.
 
 **Left alone, a penguin**
 
 - **stands about, flaps its flippers, and waddles** along the edge it is on and back, stopping for a breather after every walk;
 - **keeps to its edge.** It turns back before the end of a window, and walks round nothing: a snowman, a snowball or another penguin in its way is as far as it goes;
-- **stops and looks at the pointer** when it comes close.
+- **stops and looks at the pointer** when it comes close;
+- **gathers snow on its head** while it snows, and shakes it off once there is a full cap of it and it next stands still.
 
 **With the mouse**
 
@@ -192,6 +206,61 @@ The grip is far stronger than gravity alone would give at this scale, on purpose
 
 **Lightning** is a brief, faint flicker, off if you have asked macOS to reduce motion, and it has its own switch.
 
+### Rain that collects
+
+Rain that lands on a window top or on the Dock stays there as water. There is no switch for this: it is what rain now does.
+
+- **It builds up from beads to a film.** The first drops cling where they land. As more arrive they run together into a film about three points deep, with gentle swells along it, which is as much as a flat top holds.
+- **It drips from the ends.** Once the water at an open end of an edge stands deep enough it goes over in drops, which fall to whatever is below and add to the water there. In steady rain a full window top drips from both corners for as long as it rains.
+- **It gathers in puddles on the bottom of the screen,** in shallow hollows that fill as it rains and widen as they fill. With the Dock along the bottom, the puddles lie in the strips of ground beside it.
+- **Move the window at any ordinary pace** and the water rides along, as snow does.
+- **Flick or shake the window** and some of the water is thrown off the end as a spray of small drops: about a seventh of it for one sharp flick, and anything from a twentieth to a quarter for a couple of seconds of shaking, depending on how hard. The rest stays.
+- **It dries after the rain.** When the rain is swapped for leaves, petals, fireflies or shooting stars, the film thins and the puddles shrink, and in about forty seconds they are gone. If it turns to snow or hail instead, the water freezes where it lies and is gone in a little over a minute.
+
+### Icicles and frost
+
+**Icicles** grow along the bottom edge of a window while it snows, once snow is lying on top of it.
+
+- **They grow slowly,** and faster the harder it snows. The longest reach their full length, about 34 points, in some three minutes of ordinary snowfall, and in twice that while the app is easing off on battery. Every row is different: long ones and short ones, at uneven gaps.
+- **They hang where there is room to hang:** not from a window whose bottom edge is within about 40 points of the bottom of the screen, not over the Dock, and not where a window in front covers the space below the edge.
+- **They ride along** when the window moves, and an ordinary drag leaves every one of them hanging.
+- **A jerk breaks the long ones first.** A full-grown icicle stands less than half the jerk a short one does. So a brisk drag brings down none, or a few of the longest; a flick, somewhere between a fifth and two thirds of the row; and only shaking the window hard for a second or two brings down nearly all of them. What breaks off falls, lies a moment where it lands, and melts. The stubs stay, and grow again.
+- **A jerk that nearly breaks one weakens it,** so a second or third tug brings down more than the first did. Left to grow, an icicle mends.
+- **They melt in a thaw.** In rain or any other mild weather they shrink, dripping, as the snow on top goes. **Clear the Snow** takes them with it.
+
+**Frost** creeps in from the four corners of the screen when the snow is heavy: from a little past the middle of the Intensity slider, and further the further the slider goes, reaching furthest in the Blizzard scene. It goes by what the slider says, so it forms on battery too, though the app is then drawing only half the snow. It takes about eighty seconds to grow, draws back in about forty when the snow eases off, and is gone within about twelve seconds of the weather turning mild.
+
+**Icicles and Frost**, in Winter Extras and in the settings window, switches both off. It is on to begin with.
+
+### When the weather changes
+
+Switching from one kind of weather to another does not clear the screen. The old weather stops falling, what is still in the air comes down, and what it left lying stays until the new weather has dealt with it.
+
+| What was left | In snow | In hail | In rain | In leaves, petals, fireflies or shooting stars |
+|---|---|---|---|---|
+| Settled snow, icicles and snowmen | stay | stay | washed away in about 30 seconds | thaw in about 80 seconds |
+| Rain water on the edges and in the puddles | freezes, and is gone in about 70 seconds | the same | stays, and more collects | dries in about 40 seconds |
+| Fallen leaves or petals | stay, and the snow covers them | knocked off in about 25 seconds | washed off in about 25 seconds | gone in about 45 seconds, unless more of the same kind are falling |
+
+- **Snow goes down everywhere at the same pace,** so a dusting is gone in a moment and the deepest drift is the last to go.
+- **A snowman melts where it stands.** It sinks and spreads, its hat comes down with it and tips, and at the end the hat is lying on a patch of slush. That dries up as the puddles do, or stays for as long as it rains. When it is cold again the hat is back first, and the snowman grows up under it in about eighteen seconds. Once it is more than half melted it cannot be picked up, and nothing runs into it.
+- **Loose snowballs melt** one after another, a second apart.
+- **Penguins leave.** Each gives a hop and is gone, one after another over a few seconds, and they come back when it is cold again.
+- **Hail keeps everything,** since it is as cold as snow: the piles, the icicles, the snowmen and the penguins all stay. Nothing new settles, though, and no snowman or penguin can be added until it snows again.
+- **The first snow covers the leaves.** Leaves and petals lying on a window stay where they are when it turns to snow, and disappear under it as it deepens.
+- **A rainbow** still follows the rain if that option is on, whatever the rain is swapped for.
+
+Switching the weather off altogether, or quitting, still clears everything at once.
+
+### Avalanches and snow caps
+
+**An avalanche** happens to a window top that is carrying nearly all the snow it can. Once it is four fifths full it may let go at any moment, as often as not within a minute. The whole cover slides along the edge, downwind if there is any wind, and between about half and three quarters of it pours over the end and tumbles to whatever is below with a puff of powder. What had not reached the end stays where it stopped, and that window then holds for at least a minute before it can go again. The Dock and the bottom of the screen never avalanche, and neither does a window while it is being moved or while its snow is thawing. There is no switch for avalanches.
+
+**Snow caps.** While it snows, snow gathers
+
+- **on a snowman's hat,** a full cap in a little over a minute of ordinary snowfall. It slides off when the snowman is picked up, clicked, hit by a snowball, rocked far over, jolted by its window or dropped, and then begins to gather again. In a thaw it is the first of the snowman to melt.
+- **on a penguin's head,** in about half a minute. Once the cap is full and the penguin next stands still, it shakes it off. It also loses it when it flaps, is clicked or picked up, goes down on its belly or falls.
+
 ## Privacy and permissions
 
 Snowdrift asks for **no permissions**: not Screen Recording, not Accessibility, not Input Monitoring.
@@ -200,7 +269,7 @@ What it reads, all of it on your Mac:
 
 | What | Why | How |
 |---|---|---|
-| Position, size and stacking order of on-screen windows | To know where snow can land, and to keep it on a window that is being moved | The public window list (`CGWindowListCopyWindowInfo`), read a few times a second, and for a window that is moving right now the same call for that one window in every frame. Titles and contents are never read, which is why no Screen Recording permission is needed. |
+| Position, size and stacking order of on-screen windows | To know where snow and rain can land and where icicles can hang, and to keep them on a window that is being moved | The public window list (`CGWindowListCopyWindowInfo`), read a few times a second, and for a window that is moving right now the same call for that one window in every frame. Titles and contents are never read, which is why no Screen Recording permission is needed. |
 | The Dock's size, position and number of icons | To estimate where the top of the Dock is | The Dock's own preferences and the list of running apps. The exact outline would need Accessibility permission, so it is estimated instead. |
 | Power source and Low Power Mode | To ease off on battery | The system's power information |
 | Where you click (left button only) | To throw a snowball there | Only while "Throw Snowballs on Click" is on and it is snowing. The click still goes to whatever you clicked. |
@@ -240,6 +309,11 @@ A Swift package with two parts. `SnowCore` holds the logic and has no user inter
 | `WeatherScene`, `WeatherForecaster`, `Season` | `Sources/SnowCore/WeatherScene.swift` | The nine scenes and what each sets, and when the weather changes by itself and what to. |
 | `LedgeMotion`, `RestingLoad` | `Sources/SnowCore/LedgePhysics.swift` | How fast a window top is really moving, worked out from where the window list says it is, and how what lies on it holds on, slides or is left in the air. |
 | `ScalingHold` | `Sources/SnowCore/ScalingHold.swift` | Tells a window the system is shrinking for show (Mission Control and the like) from one that is really being resized, and reports it as still where it rested. |
+| `Handover`, `Aftermath` | `Sources/SnowCore/Handover.swift` | What becomes of the things one kind of weather left lying when another takes over: what keeps, what freezes, what goes, and how fast. |
+| `WaterFilm`, `GroundPuddles`, `RainWater` | `Sources/SnowCore/RainWater.swift` | Rain that has landed: the film on each edge, the puddles on the ground, what drips off the ends, and what a jerk throws off. |
+| `EaveComputer`, `IcicleRow`, `IceField` | `Sources/SnowCore/Icicles.swift` | Where icicles can hang, how each grows and melts, and which of them break when their window is jerked. |
+| `FrostPattern`, `Frost` | `Sources/SnowCore/FrostPattern.swift` | The frost in a corner of the screen: its shape, and how far it has crept in for how heavy the snow is. |
+| `Ramp`, `SnowmanMelt`, `SnowCap` | `Sources/SnowCore/Ramp.swift` | A slow change with a start, an end and a pace, and the two things that use it most: a snowman melting and snow gathering on a hat. |
 | `SnowmanBuild`, `Perching` | `Sources/SnowCore/SnowmanBuild.swift` | How a snowman is rolled together, and what a snowman let go in mid-air lands on. |
 | `RolledSnowball`, `SnowballStack`, `SnowSweep`, `ThrownSnowball` | `Sources/SnowCore/Snowball.swift` | How a snowball grows and turns as it rolls, when the pointer is sweeping or pushing one, how a thrown one flies, and the rules for stacking three into a snowman. |
 | `SnowballBody`, `SnowmanBalance`, `SnowballBurst` | `Sources/SnowCore/SnowballBody.swift` | One snowball as a thing with weight (falling, rolling, slowing, breaking), how a snowman rocks and when it goes over, and the lumps of snow a broken ball becomes. |
@@ -247,11 +321,12 @@ A Swift package with two parts. `SnowCore` holds the logic and has no user inter
 | `PenguinMind`, `PenguinGround`, `PenguinSlide`, `PenguinFall`, `PenguinKnock` | `Sources/SnowCore/Penguin.swift` | What a penguin does next, where on its edge it can walk, how a belly slide and a fall go, and what a snowball does to it. |
 | `ShortcutAction`, `ShortcutModifiers` | `Sources/SnowCore/Shortcuts.swift` | The things a keyboard shortcut can do, and the keys for each. |
 | `Settings` | `Sources/SnowCore/Settings.swift` | Everything the user can choose, kept in `UserDefaults`. |
-| `EffectEngine` | `Sources/Snowdrift/EffectEngine.swift` | The protocol each kind of weather implements (`SnowEffect`, `RainEffect`, `HailEffect`, `DriftEffect`, `FireflyEffect`, `MeteorEffect`). |
+| `EffectEngine` | `Sources/Snowdrift/EffectEngine.swift` | The protocol each kind of weather implements (`SnowEffect`, `RainEffect`, `HailEffect`, `DriftEffect`, `FireflyEffect`, `MeteorEffect`). Each can also wind down: stop falling, and let what it left go at the pace the new weather sets. |
 | `SnowmanStage` | `Sources/Snowdrift/SnowmanStage.swift` | The snowmen and loose snowballs: small windows of their own that can be picked up, and that follow whatever they stand on. Draws what `SnowballField` works out. |
 | `PenguinStage`, `PenguinFigure` | `Sources/Snowdrift/` | The penguins: all of those on a screen are layers in one see-through window the size of the screen, which takes a click only where a penguin is drawn. |
+| `Drips`, `SnowCapLayer` | `Sources/Snowdrift/` | Draw the drops and broken icicles that fall, and the snow on a hat or a head. |
 | `HotKeys` | `Sources/Snowdrift/HotKeys.swift` | Registers the keyboard shortcuts with macOS and reports when one is pressed. |
-| `OverlayWindowController` | `Sources/Snowdrift/OverlayWindowController.swift` | One transparent, click-through window per screen, above other windows and on every Space. Keeps what lies on a window that is being dragged in step with it, frame by frame. |
+| `OverlayWindowController` | `Sources/Snowdrift/OverlayWindowController.swift` | One transparent, click-through window per screen, above other windows and on every Space. Keeps what lies on a window that is being dragged in step with it, frame by frame. When the weather changes it keeps the old kind on screen under the new one until it has nothing left to show. |
 | `OverlayManager` | `Sources/Snowdrift/OverlayManager.swift` | Keeps one overlay per screen, and decides when to run, ease off or pause. |
 | `MenuBarController` | `Sources/Snowdrift/MenuBarController.swift` | The menu bar icon and its menu. |
 | `SettingsView`, `SettingsWindowController` | `Sources/Snowdrift/` | The settings window, written in SwiftUI. |
@@ -288,13 +363,28 @@ Penguins were built the other way on purpose. All of them on a screen are layers
 
 These too were taken with the screen locked. Snow alone, six penguins, and hail were then measured again with the screen unlocked and in use, and came to 0.8%, 1.0% and 0.5%.
 
+Round one of version 3 keeps to the same way of drawing. The water on an edge is one shape, redrawn when the water has changed and at most twice a second unless the window is jerked. The icicles under a window are one shape, redrawn only when one of them grows, melts or breaks, and moved with the window. Frost is drawn once, in bands from each corner outwards, and growing it is a matter of fading the next band in. Drops and broken icicles in the air are layers handed their whole path once, like every flake. A snowman melting, a puddle drying and snow gathering on a hat are each a single animation from how things stand to how they will end; a timer looks in once a second, and only while a snowman is melting, drying up or growing back.
+
+It was measured on a different day and in a different way from the tables above: with the screen unlocked and the Mac in use and running on its battery, each figure being the app's share of one core over thirty seconds, and with a copy of the 2.0.0 build measured the same way alongside. The app was told to behave as it does on mains power, with all of the snow at 60 frames a second. On that day everything read about three times the earlier figures, version 2.0.0 included, and why was not found out. So only the comparison between the two columns means anything, and even that loosely: the same thing measured a few minutes apart differed by up to 0.4 of a point.
+
+| What was going on | Version 2.0.0 | With round one |
+|---|---|---|
+| Snow alone | 2.6% | 2.7 to 3.3% |
+| Snow lying deep on a window, with icicles under it in round one | 2.5 to 3.1% | 2.6 to 3.5% |
+| A blizzard, with frost and icicles in round one | 3.3% | 3.3% |
+| Rain, with water on every edge and in the puddles in round one | 1.2% | 1.5 to 1.6% |
+| Rain turning to snow | 3.6% | 3.7 to 3.8% |
+| Snow turning to rain, with two snowmen melting and a penguin leaving | not measured | 3.3 to 3.4% |
+
+On those figures round one adds somewhere between nothing and a third of a point, most clearly in rain, where there is now water to keep. They also put the heavier snow scenes above the 3% this app aims to stay under, in both builds, on that day; in the earlier tables the same scenes read about 1%. At the pace the app really keeps on battery, half the snow at 30 frames a second, it read 1.5% for snow alone, 1.6% for deep snow with icicles, 1.8% for a thaw and 1.2% for rain with water. Nothing was measured on mains power.
+
 ## Tests
 
 ```bash
 swift test
 ```
 
-The tests cover the window-change detection, the landing-surface calculation, the piles, each kind of weather, the scenes and when the weather changes by itself, squalls and what they blow away, how a hailstone bounces, what a penguin chooses to do and how it slides, falls and is bowled over, what snow and leaves do on a window that is dragged, flicked, shaken or resized, telling a system zoom from a real resize, snowman building and perching, how a snowball falls, rolls, collides and breaks and that its snow is all accounted for afterwards, how a snowman rocks and what puts it over, the pointer reactions, the run and pause rules, the Dock estimate, settings, wallpaper switching, and the language rules. They also check the English and Arabic word lists against each other and against the code, so a missing or misspelt entry fails a test rather than showing up as English in an Arabic menu.
+The tests cover the window-change detection, the landing-surface calculation, the piles, each kind of weather, the scenes and when the weather changes by itself, squalls and what they blow away, how a hailstone bounces, what a penguin chooses to do and how it slides, falls and is bowled over, what snow and leaves do on a window that is dragged, flicked, shaken or resized, telling a system zoom from a real resize, snowman building and perching, how a snowball falls, rolls, collides and breaks and that its snow is all accounted for afterwards, how a snowman rocks and what puts it over, rain water building up, levelling, dripping, spilling and drying, where the puddles lie, where icicles can hang, how they grow and melt and which of them an everyday drag, a flick and a shake break, the frost pattern, what each kind of weather does to what another left behind, avalanches, a snowman melting and snow gathering on a hat, the pointer reactions, the run and pause rules, the Dock estimate, settings, wallpaper switching, and the language rules. They also check the English and Arabic word lists against each other and against the code, so a missing or misspelt entry fails a test rather than showing up as English in an Arabic menu.
 
 ## Translating
 
@@ -366,6 +456,7 @@ Environment variables switch on aids for testing; none runs in normal use. The f
 | `SNOWDRIFT_DEBUG=1` | Prints counters every two seconds |
 | `SNOWDRIFT_SWITCH=5:rain,10:language=ar,12:menu` | Changes settings at the given seconds after launch; `menu` prints the menu as text |
 | `SNOWDRIFT_SWITCH=3:scene=blizzard,5:penguin=add,8:penguins=list` | The same for version 2: choose a scene, drop a penguin in, say what each penguin is doing. The whole list is in a comment in `OverlayManager.start()`. |
+| `SNOWDRIFT_SWITCH=1:snow=lay@14,2:trigger=icicles,4:trigger=avalanche,8:rain,20:piles=list` | The same for round one of version 3: lay snow on every window top, hang icicles under it, set off an avalanche, turn to rain, and list what is still lying about. Also `trigger=frost`, `snowmen=melt@0.5`, `snowmen=cap@0.8`, `penguins=cap@0.8` and `ice=off`. |
 | `SNOWDRIFT_WALLPAPER_DRY_RUN=1` | Paints wallpapers and reports what it would do, without changing the desktop picture |
 | `SNOWDRIFT_FAKE_POWER=battery` | Tries the battery rules while plugged in |
 
@@ -381,8 +472,14 @@ SNOWDRIFT_DEFAULTS_SUITE=snowdrift-test SNOWDRIFT_DEBUG=1 build/Snowdrift.app/Co
 - **Wallpapers change on the current Space only.** macOS does not let an app set the picture of other Spaces; each one changes when you next visit it with the option on.
 - **"Match real weather" is not built.** It would need the internet, which this app never uses. For the same reason nothing is sent to or received from other people's computers.
 - **Automatic Weather goes by the calendar, not by the sky.** It knows the month and the hour, not whether it is raining outside. A region it does not know is taken to have northern seasons.
-- **Hail does not settle,** and does nothing to snowmen, snowballs or penguins, which are out only in snow.
+- **Hail does not settle,** and does nothing to snowmen, snowballs or penguins. Those already out stand through it, but none can be added until it snows.
 - **A squall does not sweep the Dock or the bottom of the screen,** and takes nothing from snow that is not deep. Snowmen, snowballs and penguins stand through it.
+- **Rain water is a film, not a flood.** It lies on the edges that snow lies on, and in puddles on the bottom of the screen. It does not run down the side of a window.
+- **Puddles form only where the bottom of the screen shows.** With the Dock along the bottom that means the two strips beside it, and a strip narrower than about 64 points gets none.
+- **Raindrops and their ripples trail a window that is moved fast.** Each drop is aimed at where its edge was when it set off, as before. The water already lying on the window does keep up.
+- **Icicles hang only under windows,** not under the Dock, and only where the space below the window's bottom edge is clear.
+- **A rainbow also follows rain that turns to snow.** "Rainbow After Rain" shows whenever the rain stops or is swapped for something else, as it did in version 2.
+- **Round one of version 3 was never tried by hand.** Every drag, flick and shake was made by a scripted window, and what was looked at were the app's own pictures of what it draws, not the screen. Things that take minutes were mostly brought on with the testing switches: a full film of water, full-grown icicles, frost at full cover, a snowman at a chosen stage of melting. Left alone on screen, icicles were seen to grow from nothing to nearly full length in about three minutes, and one avalanche to go by itself after a little over two; frost was watched for half a minute of its eighty seconds. Only one screen was connected, so nothing of round one was tried on a second. The new Arabic wording was not read by a native speaker.
 - **A penguin keeps to the edge it is on.** It does not hop from one window to another by itself or climb. It walks round nothing, and two penguins on one window top each keep to their own stretch.
 - **A click on the empty corner of a penguin's picture lands on the penguin.** Like a snowman, it takes clicks anywhere in the box around its picture, 46 by 64 points. While one is falling, sliding or being carried along by a walk, the spot a click finds can be a little behind where it is drawn; it stops when the pointer comes near, so there is normally nothing to chase.
 - **The penguins were never clicked or dragged with a real mouse while this was being built.** What was checked, by asking macOS which window a click at a given spot would go to: that a click on a penguin reaches it, standing or walking, and that clicks beside it, above it and elsewhere on the screen go through to what is underneath. Picking one up, dropping it and throwing it were tried by running the same code another way.

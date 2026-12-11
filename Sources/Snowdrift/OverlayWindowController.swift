@@ -56,6 +56,25 @@ final class OverlayWindowController {
     private var sleighTimer: Timer?
     private var effect: EffectEngine
     private var kind: EffectKind
+
+    /// Weather that has stopped, but whose leavings are not all gone: snow thawing under rain,
+    /// puddles drying, the last leaves lying about. It is kept going underneath the new weather
+    /// until it has nothing left to show.
+    private struct Lingering {
+        let kind: EffectKind
+        let effect: EffectEngine
+        /// When it is next due to be woken.
+        var due: CFTimeInterval = 0
+        /// Set once it has nothing left to show: it fades for a moment, and is let go at this time.
+        var goesAt: CFTimeInterval?
+    }
+
+    private var lingering: [Lingering] = []
+    /// When the current weather is next due to be woken.
+    private var effectDue: CFTimeInterval = 0
+    /// Seconds weather with nothing left to show takes to fade from the sky.
+    private static let farewell: CFTimeInterval = 1.2
+    private static let farewellKey = "farewell"
     private var plan = RunPlan(pauseReason: .switchedOff)
     private var userIntensity = 1.0
     private var particleLimit = 700
@@ -157,16 +176,30 @@ final class OverlayWindowController {
         let dockNote = dock.map {
             "dock=\(Int($0.surface.lowerBound))...\(Int($0.surface.upperBound)) clear=\(Int($0.keepClear.lowerBound))...\(Int($0.keepClear.upperBound))"
         } ?? "dock=none"
+        let left = lingering.map { " | still here, \($0.kind.rawValue): \($0.effect.debugSummary)" }.joined()
         return "\(kind.rawValue): \(effect.debugSummary) running=\(isRendering) seen=\(seen) trusted=\(hasBeenSeen) "
-            + "updates=\(updates) at \(updateRate)/s \(dockNote)"
+            + "updates=\(updates) at \(updateRate)/s \(dockNote)" + left
     }
 
     var debugDeviation: CGFloat { effect.debugDeviation }
 
+    /// The kinds of weather that have stopped but still have something to show, oldest first.
+    var lingeringKinds: [EffectKind] { lingering.map(\.kind) }
+
     /// Developer aids: see `EffectEngine`.
     func debugLayDown(depth: CGFloat) { effect.debugLayDown(depth: depth) }
-    func debugLines() -> [String] { effect.debugLines() }
-    func debugWatch(_ window: WindowID) -> String? { effect.debugWatch(.window(window)) }
+    func debugLines() -> [String] {
+        effect.debugLines() + lingering.flatMap { item in
+            item.effect.debugLines().map { "(\(item.kind.rawValue), stopped) \($0)" }
+        }
+    }
+    func debugWatch(_ window: WindowID) -> String? {
+        if let line = effect.debugWatch(.window(window)) { return line }
+        for item in lingering {
+            if let line = item.effect.debugWatch(.window(window)) { return line }
+        }
+        return nil
+    }
 
     // MARK: - Weather
 
@@ -174,10 +207,7 @@ final class OverlayWindowController {
     func setWeather(kind newKind: EffectKind, intensity: Double, wind: Double) {
         userIntensity = intensity
         if newKind != kind {
-            kind = newKind
-            effect.layer.removeFromSuperlayer()
-            effect = EffectFactory.make(newKind, size: view.bounds.size)
-            installEffect()
+            changeWeather(to: newKind)
             skyIsEmpty = true
             if plan.isRunning, isOrderedIn {
                 effect.prewarm()
@@ -191,6 +221,79 @@ final class OverlayWindowController {
         if effect.intensity != combined { effect.intensity = combined }
     }
 
+    /// One kind of weather hands over to another.
+    ///
+    /// The old weather does not vanish. It stops falling, and what it has set down is left to
+    /// the new weather, which may keep it, freeze it, or see it off: `Handover` has the rules.
+    /// If the weather comes back to a kind that has not yet gone, that one carries on.
+    private func changeWeather(to newKind: EffectKind) {
+        let old = Lingering(kind: kind, effect: effect)
+        kind = newKind
+
+        if let index = lingering.firstIndex(where: { $0.kind == newKind }) {
+            effect = lingering.remove(at: index).effect
+            effect.layer.removeAnimation(forKey: Self.farewellKey)
+            effect.revive()
+            effect.particleLimit = particleLimit
+            effect.framesPerSecond = plan.framesPerSecond
+            effect.options = options
+        } else {
+            effect = EffectFactory.make(newKind, size: view.bounds.size)
+            installEffect()
+        }
+        // The weather of the moment is drawn over what earlier weather left. Layers are never
+        // taken out and put back to reorder them: that would stop everything moving in them.
+        effect.layer.zPosition = 1
+        old.effect.layer.zPosition = 0
+        effectDue = 0
+
+        if skyIsEmpty {
+            // Nothing of it was ever on the screen, so there is nothing to leave behind.
+            old.effect.layer.removeFromSuperlayer()
+        } else {
+            lingering.append(old)
+        }
+        // Everything on its way out hears what the weather is now.
+        for item in lingering { item.effect.windDown(under: newKind) }
+        dismissSpent(at: CACurrentMediaTime())
+    }
+
+    /// Weather that has nothing left to show fades from the sky and is let go.
+    private func dismissSpent(at now: CFTimeInterval) {
+        guard !lingering.isEmpty else { return }
+        for index in lingering.indices where lingering[index].goesAt == nil && lingering[index].effect.isSpent {
+            lingering[index].goesAt = now + Self.farewell
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = Self.farewell
+            fade.fillMode = .forwards
+            fade.isRemovedOnCompletion = false
+            lingering[index].effect.layer.add(fade, forKey: Self.farewellKey)
+        }
+        guard lingering.contains(where: { ($0.goesAt ?? .infinity) <= now }) else { return }
+        for item in lingering where (item.goesAt ?? .infinity) <= now {
+            item.effect.layer.removeFromSuperlayer()
+        }
+        lingering.removeAll { ($0.goesAt ?? .infinity) <= now }
+    }
+
+    /// Lets go of all weather that had stopped, at once.
+    private func dropLingering() {
+        for item in lingering { item.effect.layer.removeFromSuperlayer() }
+        lingering.removeAll()
+    }
+
+    /// Whatever can do what only winter weather can: the snow that is falling, or failing that
+    /// the snow still lying from before the weather changed.
+    private var winter: WinterExtras? {
+        if let winter = effect as? WinterExtras { return winter }
+        for item in lingering where item.goesAt == nil {
+            if let winter = item.effect as? WinterExtras { return winter }
+        }
+        return nil
+    }
+
     /// Puts a newly made effect into the window and tells it what it needs to know.
     private func installEffect() {
         effect.contentsScale = window.backingScaleFactor
@@ -198,6 +301,7 @@ final class OverlayWindowController {
         effect.framesPerSecond = plan.framesPerSecond
         effect.intensity = plan.intensity * userIntensity
         effect.options = options
+        effect.topInset = geometry.topInset
         if let winter = effect as? WinterExtras {
             winter.ploughsAutomatically = ploughsAutomatically
             winter.onSnowmanBuilt = { [weak self] feet, variant in
@@ -244,6 +348,7 @@ final class OverlayWindowController {
         guard newOptions != options else { return }
         options = newOptions
         effect.options = newOptions
+        for item in lingering { item.effect.options = newOptions }
     }
 
     /// Where the pointer is on this screen, in scene coordinates, or nil if it is on another screen.
@@ -258,7 +363,9 @@ final class OverlayWindowController {
 
     /// Developer aid: makes an occasional event of the current weather happen now.
     func debugTrigger(_ name: String) -> Bool {
-        isRendering && effect.debugTrigger(name)
+        guard isRendering else { return false }
+        if effect.debugTrigger(name) { return true }
+        return lingering.contains { $0.effect.debugTrigger(name) }
     }
 
     // MARK: - Winter extras
@@ -271,7 +378,7 @@ final class OverlayWindowController {
     func buildSnowman(variant: Int, nearScreenX x: CGFloat? = nil, avoiding taken: [CGFloat] = []) -> Bool {
         guard isRendering else { return false }
         let left = geometry.frame.minX
-        return (effect as? WinterExtras)?.buildSnowman(
+        return winter?.buildSnowman(
             variant: variant, near: x.map { $0 - left }, avoiding: taken.map { $0 - left }
         ) ?? false
     }
@@ -279,7 +386,7 @@ final class OverlayWindowController {
     /// A snowball has broken at a point on this screen (AppKit screen coordinates), and what it
     /// was made of flies out as loose snow.
     func scatterSnow(ofBallWithRadius radius: CGFloat, atScreenPoint point: CGPoint, velocity: CGVector, onAnEdge: Bool) {
-        guard isRendering, let winter = effect as? WinterExtras else { return }
+        guard isRendering, let winter else { return }
         winter.scatterSnow(
             ofBallWithRadius: radius,
             at: CGPoint(x: point.x - geometry.frame.minX, y: point.y - geometry.frame.minY),
@@ -290,7 +397,7 @@ final class OverlayWindowController {
     /// Something has landed in the snow on a stretch of an edge on this screen, and knocks some of it into the air.
     /// - Parameter stretch: Along the edge, in AppKit screen coordinates.
     func kickUpSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat) {
-        guard isRendering, let winter = effect as? WinterExtras else { return }
+        guard isRendering, let winter else { return }
         let left = geometry.frame.minX
         winter.kickUpSnow(
             from: owner, stretch: (stretch.lowerBound - left)...(stretch.upperBound - left), share: share, speed: speed
@@ -301,39 +408,39 @@ final class OverlayWindowController {
     /// - Parameter stretch: Along the edge, in AppKit screen coordinates.
     /// - Returns: How much snow was there, in square points.
     func gatherSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>) -> CGFloat {
-        guard isRendering, let winter = effect as? WinterExtras else { return 0 }
+        guard isRendering, let winter else { return 0 }
         let left = geometry.frame.minX
         return winter.gatherSnow(from: owner, stretch: (stretch.lowerBound - left)...(stretch.upperBound - left))
     }
 
     /// How deep the snow lies on an edge at a spot on this screen (AppKit screen coordinates), in points.
     func snowDepth(on owner: Surface.Owner, atScreenX x: CGFloat) -> CGFloat {
-        guard isRendering, let winter = effect as? WinterExtras else { return 0 }
+        guard isRendering, let winter else { return 0 }
         return winter.snowDepth(on: owner, at: x - geometry.frame.minX)
     }
 
     /// Shows a puff of snow where a snowball burst, at a point in AppKit screen coordinates.
     func puff(atScreenPoint point: CGPoint) {
-        guard isRendering, let winter = effect as? WinterExtras else { return }
+        guard isRendering, let winter else { return }
         winter.puff(at: CGPoint(x: point.x - geometry.frame.minX, y: point.y - geometry.frame.minY))
     }
 
     func setPloughsAutomatically(_ automatic: Bool) {
         ploughsAutomatically = automatic
-        (effect as? WinterExtras)?.ploughsAutomatically = automatic
+        winter?.ploughsAutomatically = automatic
     }
 
     @discardableResult
     func sendSnowplough() -> Bool {
         guard isRendering else { return false }
-        return (effect as? WinterExtras)?.sendSnowplough() ?? false
+        return winter?.sendSnowplough() ?? false
     }
 
     /// Melts away the snow that has settled on this screen. Returns false if there was none.
     @discardableResult
     func clearSnow() -> Bool {
         guard isRendering else { return false }
-        return (effect as? WinterExtras)?.clearSnow() ?? false
+        return winter?.clearSnow() ?? false
     }
 
     /// Throws a snowball at a spot on this screen.
@@ -341,7 +448,7 @@ final class OverlayWindowController {
     /// - Returns: Whether the spot is on this screen and a snowball was thrown.
     @discardableResult
     func throwSnowball(atScreenPoint point: CGPoint) -> Bool {
-        guard isRendering, geometry.frame.contains(point), let winter = effect as? WinterExtras else { return false }
+        guard isRendering, geometry.frame.contains(point), let winter else { return false }
         winter.throwSnowball(at: CGPoint(x: point.x - geometry.frame.minX, y: point.y - geometry.frame.minY))
         return true
     }
@@ -371,6 +478,7 @@ final class OverlayWindowController {
         path.addQuadCurve(to: end, control: CGPoint(x: bounds.midX, y: bounds.height * 0.98))
         picture.position = end
         // In front of the weather.
+        picture.zPosition = 2
         host.addSublayer(picture)
 
         let fly = CAKeyframeAnimation(keyPath: "position")
@@ -443,6 +551,7 @@ final class OverlayWindowController {
     func apply(_ newPlan: RunPlan) {
         plan = newPlan
         effect.framesPerSecond = newPlan.framesPerSecond
+        for item in lingering { item.effect.framesPerSecond = newPlan.framesPerSecond }
         let combined = newPlan.intensity * userIntensity
         if effect.intensity != combined { effect.intensity = combined }
 
@@ -453,9 +562,12 @@ final class OverlayWindowController {
                 isOrderedIn = false
             }
             // Switching off clears the sky, so switching back on starts fresh.
-            if newPlan.pauseReason == .switchedOff, !skyIsEmpty {
-                effect.reset()
-                skyIsEmpty = true
+            if newPlan.pauseReason == .switchedOff {
+                if !skyIsEmpty {
+                    effect.reset()
+                    skyIsEmpty = true
+                }
+                dropLingering()
             }
         } else {
             if newPlan.isRunning, skyIsEmpty {
@@ -471,8 +583,15 @@ final class OverlayWindowController {
         if timer != nil, updateRate != desiredUpdateRate { startTimer() }
     }
 
-    private var desiredUpdateRate: Int {
+    /// How often one kind of weather is woken: as often as it asks, within what the plan allows.
+    private func rate(of effect: EffectEngine) -> Int {
         max(1, min(plan.updatesPerSecond, effect.updatesPerSecond))
+    }
+
+    /// The timer runs as fast as the most demanding weather on the screen needs; the rest are
+    /// woken on some of its ticks and not others.
+    private var desiredUpdateRate: Int {
+        lingering.reduce(rate(of: effect)) { max($0, rate(of: $1.effect)) }
     }
 
     private func updateRendering() {
@@ -486,6 +605,7 @@ final class OverlayWindowController {
 
         // Pausing freezes everything where it is; resuming carries on from the same instant.
         effect.setPaused(!shouldRender)
+        for item in lingering { item.effect.setPaused(!shouldRender) }
         if shouldRender {
             if windowsAreStale { pushWindows() }
             startTimer()
@@ -502,17 +622,34 @@ final class OverlayWindowController {
         updateRate = desiredUpdateRate
         let interval = 1.0 / Double(updateRate)
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.updates += 1
-                if self.options.reactsToPointer { self.effect.pointerMoved(to: self.pointerInScene()) }
-                self.effect.advance()
-            }
+            MainActor.assumeIsolated { self?.wake() }
         }
         timer.tolerance = interval * 0.1
         // .common keeps the weather going while a menu is open or a window is being dragged.
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+    }
+
+    /// One tick of the timer: every kind of weather that is due is brought up to the present.
+    private func wake() {
+        updates += 1
+        let now = CACurrentMediaTime()
+        // A tick that comes a little early still counts.
+        let slack = 0.5 / Double(max(updateRate, 1))
+        if now >= effectDue - slack {
+            effectDue = now + 1.0 / Double(rate(of: effect))
+            if options.reactsToPointer { effect.pointerMoved(to: pointerInScene()) }
+            effect.advance()
+        }
+        if !lingering.isEmpty {
+            for index in lingering.indices where now >= lingering[index].due - slack {
+                lingering[index].due = now + 1.0 / Double(rate(of: lingering[index].effect))
+                lingering[index].effect.advance()
+            }
+            dismissSpent(at: now)
+        }
+        // Weather asks to be woken more often while something of its own is on the move.
+        if updateRate != desiredUpdateRate { startTimer() }
     }
 
     func close() {
@@ -626,6 +763,7 @@ final class OverlayWindowController {
     /// for the snow lying on it, and to whoever else has something standing on it.
     private func tellFollowers(_ owner: Surface.Owner, _ origin: CGPoint?) {
         effect.follow(owner, to: origin)
+        for item in lingering { item.effect.follow(owner, to: origin) }
         let frame = geometry.frame
         onFollow?(owner, origin.map { CGPoint(x: frame.minX + $0.x, y: frame.minY + $0.y) })
     }
@@ -649,6 +787,17 @@ final class OverlayWindowController {
             sceneVelocities[.window(id)] = CGVector(dx: velocity.dx, dy: -velocity.dy)
         }
         effect.surfacesDidChange(surfaces, velocities: sceneVelocities)
+        for item in lingering { item.effect.surfacesDidChange(surfaces, velocities: sceneVelocities) }
+
+        // Icicles hang from the undersides of windows, which only snow has any use for.
+        if kind == .snow || lingering.contains(where: { $0.kind == .snow }) {
+            let eaveOptions = EaveOptions(topInset: geometry.topInset, dock: dock)
+            let eaves = EaveComputer.eaves(for: lastWindows, screen: geometry.displayFrame, options: eaveOptions)
+                .map { $0.inScene(of: geometry.displayFrame) }
+            effect.eavesDidChange(eaves, velocities: sceneVelocities)
+            for item in lingering { item.effect.eavesDidChange(eaves, velocities: sceneVelocities) }
+        }
+        if timer != nil, updateRate != desiredUpdateRate { startTimer() }
     }
 
     // MARK: - Debugging
@@ -672,6 +821,22 @@ final class OverlayWindowController {
             context.setAlpha(CGFloat((rainbow.presentation() ?? rainbow).opacity))
             context.draw(image, in: rainbow.frame)
             context.setAlpha(1)
+        }
+        // What earlier weather left lies under the weather of the moment.
+        for item in lingering {
+            let shown = CGFloat((item.effect.layer.presentation() ?? item.effect.layer).opacity)
+            guard shown > 0.01 else { continue }
+            context.saveGState()
+            if shown < 0.99 {
+                // On its way out: the whole of it is fading together.
+                context.setAlpha(shown)
+                context.beginTransparencyLayer(auxiliaryInfo: nil)
+                item.effect.debugDraw(in: context)
+                context.endTransparencyLayer()
+            } else {
+                item.effect.debugDraw(in: context)
+            }
+            context.restoreGState()
         }
         effect.debugDraw(in: context)
         if let sleigh, let image = Artwork.sleigh() {

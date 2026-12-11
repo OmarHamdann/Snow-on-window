@@ -43,6 +43,16 @@ import SnowCore
 ///   hits the first one), `penguin=poke` (clicks it), `penguins=near` (for three seconds, as though
 ///   the pointer were beside each one), `penguins=hit` (where a click would land on each one and
 ///   where it would pass through) and `penguins=shot` (a picture of each in the snapshot folder).
+///   For version 3, round one: `snow=lay@14` in rain lays water that deep (as a share of a full
+///   film) on every window top and fills the puddles; `trigger=avalanche` (the deepest pile slides
+///   off its window now), `trigger=icicles` and `trigger=icicles-half` (full-grown or half-grown
+///   icicles under every window with snow on it), `trigger=frost` (the corners frost over now),
+///   `ice=on` and `ice=off` (the Icicles and Frost setting), `snowmen=melt@0.5` (shows every
+///   snowman that far melted and holds it; `snowmen=melt@off` hands them back to the weather),
+///   `snowmen=cap@0.8` and `penguins=cap@0.8` (that share of a full cap of snow on every hat or
+///   head) and `snowmen=shed` (knocks the snow off every hat). Changing the weather itself, with
+///   `rain`, `snow`, `hail`, `leaves` and so on, is what shows one kind handing over to another:
+///   `piles=list` and `snowmen=list` then also say what is still lying about and how far it has gone.
 /// - `SNOWDRIFT_WALLPAPER_DRY_RUN=1` (read by `WallpaperManager`) paints and saves wallpapers and decides
 ///   what to show, but never changes the real desktop picture; it prints what it would have done.
 /// - `SNOWDRIFT_SUPPORT_DIR=/some/folder` (read by `WallpaperManager`) keeps the paintings there

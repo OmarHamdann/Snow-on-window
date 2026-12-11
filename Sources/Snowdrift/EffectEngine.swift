@@ -76,6 +76,13 @@ struct EffectOptions: Equatable {
     /// The wind blows in squalls: every so often it rises for a few seconds and dies away again.
     /// Fireflies and shooting stars take no notice of wind.
     var gusts = false
+    /// Snow: icicles grow under windows that have snow on top, and a heavy fall frosts the
+    /// corners of the screen.
+    var ice = true
+    /// How heavy the weather was chosen to be, from the Intensity setting: 1 is ordinary. Unlike
+    /// an effect's own `intensity` it is not turned down while the app is saving power, so what
+    /// goes by it, frost, is the same on battery as on mains.
+    var strength: Double = 1
 }
 
 @MainActor
@@ -132,6 +139,25 @@ protocol EffectEngine: AnyObject {
     /// Told just before each `advance()`. Only its position is passed on; nothing is clicked or read.
     func pointerMoved(to point: CGPoint?)
 
+    /// The weather has changed to `kind`, and this effect is on its way out. From now on it makes
+    /// nothing new. What it has already set down it leaves to the new weather, which may keep
+    /// it, freeze it or see it off: `Handover` has the rules. Told again if the weather changes
+    /// again while this effect is still going.
+    func windDown(under kind: EffectKind)
+
+    /// The weather has come back to this kind before the effect had gone, and it carries on.
+    func revive()
+
+    /// Whether an effect that is winding down has nothing left to show, and can be let go.
+    var isSpent: Bool { get }
+
+    /// The undersides of the windows on this screen changed: where icicles hang. Told just after
+    /// `surfacesDidChange`, with the same speeds.
+    func eavesDidChange(_ eaves: [Eave], velocities: [Surface.Owner: CGVector])
+
+    /// The height of the strip along the top of the screen that the weather is hidden behind: the menu bar.
+    var topInset: CGFloat { get set }
+
     /// Developer aid: makes something that normally happens now and then happen at once.
     /// Returns whether the effect knew what was meant.
     func debugTrigger(_ name: String) -> Bool
@@ -160,6 +186,15 @@ protocol EffectEngine: AnyObject {
 extension EffectEngine {
     func follow(_ owner: Surface.Owner, to origin: CGPoint?) {}
     func pointerMoved(to point: CGPoint?) {}
+    // An effect that leaves nothing lying about has nothing to wind down: it simply goes.
+    func windDown(under kind: EffectKind) {}
+    func revive() {}
+    var isSpent: Bool { true }
+    func eavesDidChange(_ eaves: [Eave], velocities: [Surface.Owner: CGVector]) {}
+    var topInset: CGFloat {
+        get { 0 }
+        set {}
+    }
     func debugTrigger(_ name: String) -> Bool { false }
     func debugLayDown(depth: CGFloat) {}
     func debugLines() -> [String] { [] }

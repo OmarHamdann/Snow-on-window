@@ -122,6 +122,9 @@ public struct DriftSimulation {
     public var intensity: CGFloat = 1
     /// Most items that may be in the air on this screen.
     public var itemLimit = 400
+    /// When set, nothing that settles from now on lies beyond this moment of the simulation's
+    /// time: the weather has changed, and what lies about is on its way out.
+    public var restDeadline: CGFloat?
 
     private var freeSlots: [Int]
     private var rng: SeededGenerator
@@ -419,6 +422,18 @@ public struct DriftSimulation {
         return kick
     }
 
+    /// Everything lying about is gone within `seconds`: each thing at a moment of its own before
+    /// then, and none later than it would have gone anyway. What settles afterwards goes by then too.
+    public mutating func hurryRests(within seconds: CGFloat) {
+        let window = max(seconds, 0)
+        for slot in items.indices where items[slot].isAlive {
+            guard case .resting = items[slot].state else { continue }
+            let leaves = time + .random(in: 0.08...1, using: &rng) * window
+            items[slot].restUntil = min(items[slot].restUntil, leaves)
+        }
+        restDeadline = time + window
+    }
+
     // MARK: - Stepping
 
     public mutating func step(deltaTime: CGFloat) {
@@ -539,6 +554,7 @@ public struct DriftSimulation {
             items[slot].state = .resting(owner: surface.owner, offset: x - surface.originX)
             items[slot].position = CGPoint(x: x, y: surface.y + Self.lift(for: item))
             items[slot].restUntil = time + .random(in: style.restDuration, using: &rng)
+            if let restDeadline { items[slot].restUntil = min(items[slot].restUntil, max(restDeadline, time + 1)) }
             fallingCount -= 1
             restingCount += 1
             return true

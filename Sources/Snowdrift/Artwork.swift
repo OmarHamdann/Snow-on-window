@@ -181,6 +181,123 @@ enum Artwork {
         }
     }
 
+    // MARK: - Water and ice
+
+    static let dropletSize = CGSize(width: 4, height: 6)
+
+    /// A drop of water falling from an edge: round below, drawn out to a point above.
+    static func droplet() -> CGImage? {
+        draw(width: 24, height: 36) { context in
+            let shape = CGMutablePath()
+            shape.move(to: CGPoint(x: 0, y: 16))
+            shape.addQuadCurve(to: CGPoint(x: 8, y: -7), control: CGPoint(x: 2, y: 5))
+            shape.addArc(center: CGPoint(x: 0, y: -7), radius: 8, startAngle: 0, endAngle: .pi, clockwise: true)
+            shape.addQuadCurve(to: CGPoint(x: 0, y: 16), control: CGPoint(x: -2, y: 5))
+            shape.closeSubpath()
+
+            // A darker edge first, so that the drop shows against a white window.
+            context.addPath(shape)
+            context.setStrokeColor(color(0.42, 0.58, 0.82, 0.55))
+            context.setLineWidth(2.5)
+            context.strokePath()
+
+            context.saveGState()
+            context.addPath(shape)
+            context.clip()
+            if let gradient = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [color(0.74, 0.86, 1, 0.75), color(0.93, 0.97, 1, 0.98)] as CFArray,
+                locations: [0, 1]
+            ) {
+                context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 16), end: CGPoint(x: 0, y: -15), options: [])
+            }
+            context.restoreGState()
+            context.setFillColor(color(1, 1, 1, 0.95))
+            context.fillEllipse(in: CGRect(x: -5, y: -9, width: 4.5, height: 6))
+        }
+    }
+
+    static let puddleSize = CGSize(width: 120, height: 14)
+
+    /// Water lying on the ground, seen from a little above: a flat oval with the light on its far side.
+    /// - Parameter frozen: Ice instead: paler, and solid.
+    static func puddle(frozen: Bool = false) -> CGImage? {
+        drawPoints(width: puddleSize.width, height: puddleSize.height) { context in
+            let oval = CGRect(x: 1, y: 1, width: puddleSize.width - 2, height: puddleSize.height - 2)
+            context.saveGState()
+            context.addEllipse(in: oval)
+            context.clip()
+            let colors = frozen
+                ? [color(0.84, 0.91, 0.99, 0.86), color(0.95, 0.98, 1, 0.94)]
+                : [color(0.47, 0.63, 0.86, 0.52), color(0.70, 0.83, 0.98, 0.72)]
+            if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: [0, 1]) {
+                context.drawLinearGradient(
+                    gradient, start: CGPoint(x: 0, y: oval.maxY), end: CGPoint(x: 0, y: oval.minY), options: []
+                )
+            }
+            // The sky, lying in it.
+            context.setFillColor(color(1, 1, 1, frozen ? 0.5 : 0.3))
+            context.fillEllipse(in: CGRect(x: 24, y: 7.6, width: 58, height: 2.6))
+            if frozen {
+                // Ice has cracks in it.
+                context.setStrokeColor(color(0.66, 0.78, 0.93, 0.8))
+                context.setLineWidth(0.5)
+                context.addLines(between: [CGPoint(x: 38, y: 3), CGPoint(x: 47, y: 6), CGPoint(x: 44, y: 9.5)])
+                context.strokePath()
+                context.addLines(between: [CGPoint(x: 47, y: 6), CGPoint(x: 60, y: 5)])
+                context.strokePath()
+                context.addLines(between: [CGPoint(x: 80, y: 4), CGPoint(x: 86, y: 8)])
+                context.strokePath()
+            }
+            context.restoreGState()
+            context.setStrokeColor(frozen ? color(0.74, 0.84, 0.96, 0.95) : color(0.85, 0.92, 1, 0.8))
+            context.setLineWidth(0.8)
+            context.strokeEllipse(in: oval.insetBy(dx: 0.4, dy: 0.4))
+        }
+    }
+
+    /// A puff of powder snow: soft all the way to its edge.
+    static func powder() -> CGImage? {
+        draw(pixels: 64) { context in
+            radialGlow(context, radius: 32,
+                       colors: [color(0.70, 0.80, 0.94, 0.28), color(0.70, 0.80, 0.94, 0)],
+                       locations: [0.3, 1])
+            radialGlow(context, radius: 30,
+                       colors: [color(1, 1, 1, 0.9), color(1, 1, 1, 0.5), color(1, 1, 1, 0)],
+                       locations: [0, 0.4, 1])
+        }
+    }
+
+    static let snowCapSize = CGSize(width: 30, height: 12)
+
+    /// The snow that settles on top of something standing out in it: a little mound, flat underneath.
+    static func snowCap() -> CGImage? {
+        drawPoints(width: snowCapSize.width, height: snowCapSize.height) { context in
+            let mound = CGMutablePath()
+            mound.move(to: CGPoint(x: 1.5, y: 1.5))
+            mound.addCurve(
+                to: CGPoint(x: 28.5, y: 1.5),
+                control1: CGPoint(x: 2.5, y: 14.5), control2: CGPoint(x: 27.5, y: 14.5)
+            )
+            mound.closeSubpath()
+            context.addPath(mound)
+            context.setStrokeColor(color(0.70, 0.79, 0.92, 0.95))
+            context.setLineWidth(1.6)
+            context.setLineJoin(.round)
+            context.strokePath()
+            context.addPath(mound)
+            context.setFillColor(color(0.985, 0.99, 1))
+            context.fillPath()
+            // Shade along the bottom, so it reads as rounded.
+            context.saveGState()
+            context.addPath(mound)
+            context.clip()
+            context.setFillColor(color(0.80, 0.87, 0.96, 0.75))
+            context.fillEllipse(in: CGRect(x: -2, y: -3.5, width: 26, height: 7))
+            context.restoreGState()
+        }
+    }
+
     // MARK: - Hail
 
     /// A hailstone: a small ball of ice, lit from one side, with a cool rim that keeps it visible
@@ -544,14 +661,89 @@ enum Artwork {
     }
 
     /// - Parameter raisedArm: Leave the raised arm out, when it is drawn separately so it can wave.
-    static func snowman(variant: Int, raisedArm: Bool = true) -> CGImage? {
+    private static let snowmanScarves = [color(0.83, 0.18, 0.20), color(0.10, 0.58, 0.60), color(0.52, 0.32, 0.74)]
+
+    /// Where the underside of each hat is in the snowman's picture, in points.
+    static let snowmanHatBase: [CGFloat] = [97.5, 93.5, 95.5]
+    /// Where snow settles on top of each hat, in the snowman's picture: the middle of the top, and how wide it is.
+    static let snowmanHatTops: [(x: CGFloat, y: CGFloat, width: CGFloat)] = [(44, 113.4, 22), (44, 112.2, 13), (44, 111.5, 18)]
+
+    /// The shapes of a snowman's hat, where it sits on a standing snowman.
+    private static func hatShapes(variant: Int) -> [Shape] {
+        let snow = color(0.985, 0.99, 1)
+        let coal = color(0.14, 0.15, 0.19)
+        let scarf = snowmanScarves[abs(variant) % snowmanScarves.count]
+        switch abs(variant) % snowmanVariants {
+        case 0: // top hat
+            return [
+                Shape(path: roundedRect(28.5, 97.5, 31, 3.6, 1.6), fill: coal),
+                Shape(path: roundedRect(34, 99, 20, 15, 2), fill: coal),
+                Shape(path: roundedRect(34, 101, 20, 3, 0), fill: scarf),
+            ]
+        case 1: // woolly hat with a bobble
+            let cap = CGMutablePath()
+            cap.move(to: CGPoint(x: 31, y: 95))
+            cap.addQuadCurve(to: CGPoint(x: 57, y: 95), control: CGPoint(x: 44, y: 120))
+            cap.closeSubpath()
+            return [
+                Shape(path: cap, fill: scarf),
+                Shape(path: roundedRect(30, 93.5, 28, 5, 2.5), fill: snow),
+                Shape(path: circle(44, 109.5, 4), fill: snow),
+            ]
+        default: // upturned bucket
+            return [
+                Shape(path: polygon([(33, 96.5), (55, 96.5), (52, 112), (36, 112)]), fill: color(0.50, 0.58, 0.68)),
+                Shape(path: roundedRect(31.5, 95.5, 25, 3, 1.2), fill: color(0.38, 0.45, 0.55)),
+            ]
+        }
+    }
+
+    /// A snowman's hat by itself, in a picture the size of the snowman's and in the same place,
+    /// so that the two can be laid one over the other.
+    static func snowmanHat(variant: Int) -> CGImage? {
+        drawPoints(width: snowmanSize.width, height: snowmanSize.height) { context in
+            paint(hatShapes(variant: variant), in: context, outline: 2)
+        }
+    }
+
+    /// What is left of a snowman that has melted: a low heap of slush in a puddle, with its
+    /// carrot and a few lumps of coal lying in it. Drawn where its feet were.
+    static func snowmanSlush(variant: Int) -> CGImage? {
+        drawPoints(width: snowmanSize.width, height: snowmanSize.height) { context in
+            let scarf = snowmanScarves[abs(variant) % snowmanScarves.count]
+            // The puddle it stands in.
+            context.setFillColor(color(0.55, 0.70, 0.92, 0.5))
+            context.addPath(ellipse(44, 6.5, 74, 9))
+            context.fillPath()
+            context.setStrokeColor(color(0.86, 0.93, 1, 0.8))
+            context.setLineWidth(0.8)
+            context.addPath(ellipse(44, 6.5, 73, 8.2))
+            context.strokePath()
+
+            let heap = CGMutablePath()
+            heap.move(to: CGPoint(x: 18, y: 6))
+            heap.addCurve(to: CGPoint(x: 70, y: 6), control1: CGPoint(x: 24, y: 22), control2: CGPoint(x: 62, y: 19))
+            heap.closeSubpath()
+            paint([
+                Shape(path: heap, fill: color(0.95, 0.97, 1)),
+                // The scarf, trailing out of it.
+                Shape(path: roundedRect(52, 5.5, 22, 4.6, 2.2), fill: scarf),
+                // The carrot and the coal.
+                Shape(path: polygon([(27, 9.5), (39, 11.5), (27.5, 13.2)]), fill: color(0.95, 0.50, 0.13)),
+                Shape(path: circle(46, 12.5, 1.9), fill: color(0.14, 0.15, 0.19)),
+                Shape(path: circle(52.5, 10.5, 1.7), fill: color(0.14, 0.15, 0.19)),
+            ], in: context, outline: 1.6)
+        }
+    }
+
+    /// - Parameter hat: False leaves the hat off, for when it is drawn as a layer of its own.
+    static func snowman(variant: Int, raisedArm: Bool = true, hat: Bool = true) -> CGImage? {
         drawPoints(width: snowmanSize.width, height: snowmanSize.height) { context in
             let snow = color(0.985, 0.99, 1)
             let shade = color(0.80, 0.87, 0.96)
             let coal = color(0.14, 0.15, 0.19)
             let twig = color(0.45, 0.30, 0.18)
-            let scarves = [color(0.83, 0.18, 0.20), color(0.10, 0.58, 0.60), color(0.52, 0.32, 0.74)]
-            let scarf = scarves[abs(variant) % scarves.count]
+            let scarf = snowmanScarves[abs(variant) % snowmanScarves.count]
 
             // A soft shadow to stand on.
             context.setFillColor(color(0.25, 0.32, 0.45, 0.2))
@@ -576,23 +768,7 @@ enum Artwork {
             shapes.append(Shape(path: roundedRect(30.5, 73, 27, 6.5, 3), fill: scarf))
             shapes.append(Shape(path: roundedRect(49, 58, 6.5, 18, 2.5), fill: scarf))
 
-            switch abs(variant) % snowmanVariants {
-            case 0: // top hat
-                shapes.append(Shape(path: roundedRect(28.5, 97.5, 31, 3.6, 1.6), fill: coal))
-                shapes.append(Shape(path: roundedRect(34, 99, 20, 15, 2), fill: coal))
-                shapes.append(Shape(path: roundedRect(34, 101, 20, 3, 0), fill: scarf))
-            case 1: // woolly hat with a bobble
-                let cap = CGMutablePath()
-                cap.move(to: CGPoint(x: 31, y: 95))
-                cap.addQuadCurve(to: CGPoint(x: 57, y: 95), control: CGPoint(x: 44, y: 120))
-                cap.closeSubpath()
-                shapes.append(Shape(path: cap, fill: scarf))
-                shapes.append(Shape(path: roundedRect(30, 93.5, 28, 5, 2.5), fill: snow))
-                shapes.append(Shape(path: circle(44, 109.5, 4), fill: snow))
-            default: // upturned bucket
-                shapes.append(Shape(path: polygon([(33, 96.5), (55, 96.5), (52, 112), (36, 112)]), fill: color(0.50, 0.58, 0.68)))
-                shapes.append(Shape(path: roundedRect(31.5, 95.5, 25, 3, 1.2), fill: color(0.38, 0.45, 0.55)))
-            }
+            if hat { shapes.append(contentsOf: hatShapes(variant: variant)) }
             paint(shapes, in: context, outline: 2)
 
             // Shading on the lower left of each ball, so they read as round.
@@ -642,6 +818,11 @@ enum Artwork {
     /// The size of a penguin picture, in points, and where its feet are in it.
     static let penguinSize = CGSize(width: 46, height: 64)
     static let penguinFeet = CGPoint(x: 23, y: 4)
+    /// Where snow settles on each penguin's head, in its picture: the middle of the top of its
+    /// head, or of whatever it wears there, and how wide the snow lies.
+    static let penguinHeadTops: [(x: CGFloat, y: CGFloat, width: CGFloat)] = [
+        (24, 54.4, 15), (24, 54.4, 15), (24, 60.6, 8), (24, 56.4, 14),
+    ]
     /// Where each flipper joins the body, in the picture's own points. A flipper turns about this spot.
     static let penguinShoulders = [CGPoint(x: 10, y: 33), CGPoint(x: 36.5, y: 33)]
     static let penguinFlipperSize = CGSize(width: 11, height: 22)
@@ -865,7 +1046,14 @@ enum Artwork {
             ("snowball-marks", snowballMarks()), ("snowman-arm", snowmanArm()),
             ("snowman-no-arm", snowman(variant: 0, raisedArm: false)),
             ("hailstone", hailstone()), ("hail-streak", hailStreak()),
+            ("droplet", droplet()), ("puddle", puddle()), ("puddle-frozen", puddle(frozen: true)),
+            ("powder", powder()), ("snow-cap", snowCap()),
         ]
+        for variant in 0..<snowmanVariants {
+            all.append(("snowman-hat-\(variant)", snowmanHat(variant: variant)))
+            all.append(("snowman-bare-\(variant)", snowman(variant: variant, raisedArm: false, hat: false)))
+            all.append(("snowman-slush-\(variant)", snowmanSlush(variant: variant)))
+        }
         for (index, image) in leaves().enumerated() { all.append(("leaf-\(index)", image)) }
         for (index, image) in petals().enumerated() { all.append(("petal-\(index)", image)) }
         for variant in 0..<snowmanVariants { all.append(("snowman-\(variant)", snowman(variant: variant))) }
