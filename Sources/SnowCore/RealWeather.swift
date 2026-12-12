@@ -212,8 +212,14 @@ public enum RealWeather {
         var intensity = 1.0
         var lightning: Bool?
         switch condition {
-        case .clear, .mainlyClear, .partlyCloudy, .overcast:
+        case .clear, .mainlyClear:
             effect = .clear
+        case .partlyCloudy:
+            effect = .cloudy
+            intensity = 0.4
+        case .overcast:
+            effect = .cloudy
+            intensity = 1.6
         case .fog:
             effect = .fog
         case .drizzle:
@@ -221,9 +227,8 @@ public enum RealWeather {
             intensity = report.code == 51 ? 0.3 : report.code == 53 ? 0.4 : 0.55
             lightning = false
         case .freezingDrizzle:
-            effect = .rain
-            intensity = report.code == 56 ? 0.35 : 0.55
-            lightning = false
+            effect = .sleet
+            intensity = report.code == 56 ? 0.4 : 0.6
         case .lightRain:
             effect = .rain
             intensity = 0.6
@@ -237,9 +242,8 @@ public enum RealWeather {
             intensity = 1.6
             lightning = false
         case .freezingRain:
-            effect = .rain
-            intensity = report.code == 66 ? 0.6 : 1.4
-            lightning = false
+            effect = .sleet
+            intensity = report.code == 66 ? 0.8 : 1.5
         case .lightSnow:
             effect = .snow
             intensity = 0.6
@@ -276,7 +280,11 @@ public enum RealWeather {
             intensity = report.code == 99 ? 1.8 : 1.2
             gusts = true
         }
-        return WeatherScene.Recipe(effect: effect, intensity: intensity, wind: wind, gusts: gusts, lightning: lightning)
+        // How cold it is says what the snow is like: powder in a hard frost, wet near freezing.
+        let snow = effect == .snow ? SnowCondition.falling(atCelsius: report.temperature) : nil
+        return WeatherScene.Recipe(
+            effect: effect, intensity: intensity, wind: wind, gusts: gusts, lightning: lightning, condition: snow
+        )
     }
 }
 

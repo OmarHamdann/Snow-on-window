@@ -67,4 +67,9 @@ enum L10n {
     static func format(_ key: String, _ english: String, _ argument: String) -> String {
         String(format: text(key, english), argument)
     }
+
+    /// Words with two gaps in them, filled in in the order the gaps come.
+    static func format(_ key: String, _ english: String, _ first: String, _ second: String) -> String {
+        String(format: text(key, english), first, second)
+    }
 }

@@ -7,10 +7,13 @@ import Foundation
 public enum WeatherScene: String, CaseIterable, Sendable {
     case gentleSnowfall
     case blizzard
+    case wintryShower
     case lightShower
     case thunderstorm
     case hailstorm
+    case desertWind
     case mistyMorning
+    case passingClouds
     case autumnBreeze
     case blossomDrift
     case clearSky
@@ -28,13 +31,20 @@ public enum WeatherScene: String, CaseIterable, Sendable {
         /// Whether the rain comes with lightning. Nil for scenes without rain, which leave that
         /// choice as it is.
         public var lightning: Bool?
+        /// What the snow is like. Nil for everything but real weather, which knows how cold it
+        /// is: the rest leave that choice as it is.
+        public var condition: SnowCondition?
 
-        public init(effect: EffectKind, intensity: Double, wind: Double, gusts: Bool, lightning: Bool? = nil) {
+        public init(
+            effect: EffectKind, intensity: Double, wind: Double, gusts: Bool, lightning: Bool? = nil,
+            condition: SnowCondition? = nil
+        ) {
             self.effect = effect
             self.intensity = intensity
             self.wind = wind
             self.gusts = gusts
             self.lightning = lightning
+            self.condition = condition
         }
 
         /// Puts it into effect. Everything is changed together, and announced once.
@@ -45,6 +55,7 @@ public enum WeatherScene: String, CaseIterable, Sendable {
                 settings.wind = wind
                 settings.gustyWind = gusts
                 if let lightning { settings.lightning = lightning }
+                if let condition { settings.snowCondition = condition }
             }
         }
 
@@ -55,6 +66,7 @@ public enum WeatherScene: String, CaseIterable, Sendable {
                 && abs(settings.wind - wind) < 0.005
                 && settings.gustyWind == gusts
                 && (lightning == nil || settings.lightning == lightning)
+                && (condition == nil || settings.snowCondition == condition)
         }
     }
 
@@ -64,12 +76,18 @@ public enum WeatherScene: String, CaseIterable, Sendable {
             return Recipe(effect: .snow, intensity: 0.7, wind: 0.05, gusts: false)
         case .blizzard:
             return Recipe(effect: .snow, intensity: 2, wind: 0.75, gusts: true)
+        case .wintryShower:
+            return Recipe(effect: .sleet, intensity: 1, wind: 0.3, gusts: true)
+        case .passingClouds:
+            return Recipe(effect: .cloudy, intensity: 0.6, wind: 0.25, gusts: false)
         case .lightShower:
             return Recipe(effect: .rain, intensity: 0.6, wind: 0.1, gusts: false, lightning: false)
         case .thunderstorm:
             return Recipe(effect: .rain, intensity: 1.8, wind: 0.45, gusts: true, lightning: true)
         case .hailstorm:
             return Recipe(effect: .hail, intensity: 1.4, wind: 0.3, gusts: true)
+        case .desertWind:
+            return Recipe(effect: .sandstorm, intensity: 1.2, wind: 0.7, gusts: true)
         case .autumnBreeze:
             return Recipe(effect: .leaves, intensity: 1, wind: 0.4, gusts: true)
         case .blossomDrift:
@@ -196,13 +214,14 @@ public enum WeatherForecaster {
         let night = isNight(hour: hour)
         var choices: [(scene: WeatherScene, weight: Double)]
         switch (season, night) {
-        case (.winter, false): choices = [(.gentleSnowfall, 5), (.blizzard, 2), (.hailstorm, 1)]
+        case (.winter, false): choices = [(.gentleSnowfall, 5), (.blizzard, 2), (.hailstorm, 1), (.wintryShower, 1)]
         case (.winter, true): choices = [(.gentleSnowfall, 5), (.blizzard, 2), (.starryNight, 1), (.northernLights, 2)]
-        case (.spring, false): choices = [(.blossomDrift, 5), (.lightShower, 2), (.clearSky, 1)]
+        case (.spring, false): choices = [(.blossomDrift, 5), (.lightShower, 2), (.clearSky, 1), (.passingClouds, 2)]
         case (.spring, true): choices = [(.blossomDrift, 4), (.lightShower, 1), (.starryNight, 1)]
-        case (.summer, false): choices = [(.clearSky, 3), (.lightShower, 3), (.thunderstorm, 2)]
+        case (.summer, false):
+            choices = [(.clearSky, 3), (.lightShower, 3), (.thunderstorm, 2), (.passingClouds, 2), (.desertWind, 1)]
         case (.summer, true): choices = [(.summerNight, 5), (.starryNight, 3)]
-        case (.autumn, false): choices = [(.autumnBreeze, 5), (.lightShower, 2), (.thunderstorm, 1)]
+        case (.autumn, false): choices = [(.autumnBreeze, 5), (.lightShower, 2), (.thunderstorm, 1), (.passingClouds, 2)]
         case (.autumn, true): choices = [(.autumnBreeze, 4), (.lightShower, 1), (.starryNight, 1)]
         }
         // Fog is a thing of early mornings, and of every season but summer.

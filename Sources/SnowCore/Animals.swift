@@ -3,12 +3,13 @@ import Foundation
 
 /// The animal that comes out in each kind of weather.
 public enum Animal: String, CaseIterable, Sendable {
-    case frog, hedgehog, butterflies, owl
+    case frog, hedgehog, butterflies, owl, fox
 
-    /// The animal for a kind of weather, if it has one. Snow has its penguins, which are the
-    /// user's own to put out; the rest have none.
+    /// The animal for a kind of weather, if it has one. Small birds come down in most kinds
+    /// besides: see `Birds`.
     public static func of(_ kind: EffectKind) -> Animal? {
         switch kind {
+        case .snow: return .fox
         case .rain: return .frog
         case .leaves: return .hedgehog
         case .sakura: return .butterflies
@@ -21,7 +22,7 @@ public enum Animal: String, CaseIterable, Sendable {
     public func count(intensity: Double) -> Int {
         switch self {
         case .frog: return intensity >= 1.4 ? 3 : (intensity >= 0.7 ? 2 : 1)
-        case .hedgehog, .owl: return 1
+        case .hedgehog, .owl, .fox: return 1
         case .butterflies: return min(max(Int((2 + intensity * 2).rounded()), 2), 6)
         }
     }

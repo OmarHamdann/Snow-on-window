@@ -48,6 +48,7 @@ struct SoundMixTests {
                 for wind in [-1, -0.3, 0, 0.6, 1, 3] {
                     for gusts in [false, true] {
                         let mix = SoundMix.of(kind, intensity: intensity, wind: wind, gusts: gusts, isNight: true)
+                        #expect(mix.fire == 0, "No weather has a fire in it")
                         for level in [mix.rain, mix.hail, mix.wind, mix.crickets] {
                             #expect((0...1).contains(level), "\(kind) \(intensity) \(wind)")
                         }
@@ -64,6 +65,7 @@ struct SoundSynthTests {
         let sounds: [(String, [Float])] = [
             ("rain", SoundSynth.rain(seconds: 2, seed: 1)), ("hail", SoundSynth.hail(seconds: 2, seed: 1)),
             ("wind", SoundSynth.wind(seconds: 4, seed: 1)), ("crickets", SoundSynth.crickets(seconds: 2, seed: 1)),
+            ("fire", SoundSynth.fire(seconds: 2, seed: 1)),
         ]
         for (name, samples) in sounds {
             let seconds = name == "wind" ? 4.0 : 2.0
@@ -105,6 +107,22 @@ struct SoundSynthTests {
         #expect(thunder < 1500)
         #expect(rain > wind * 3)
         #expect(rain > thunder * 3)
+    }
+
+    @Test func aFireIsALowRoarWithSharpCracksInIt() {
+        let fire = SoundSynth.fire(seconds: 6, seed: 4)
+        let loudness = SoundSynth.loudness(of: fire)
+        let peak = fire.map { abs($0) }.max() ?? 0
+        // Quiet on the whole, with snaps that stand well out of it.
+        #expect(loudness > 0.02 && loudness < 0.12)
+        #expect(peak > loudness * 4)
+        #expect(peak <= 0.98)
+        // And a different fire each time it is made from a different seed.
+        #expect(SoundSynth.fire(seconds: 1, seed: 4) != SoundSynth.fire(seconds: 1, seed: 5))
+        // It is heard only while one burns, and less when it burns low.
+        #expect(SoundMix(fire: SoundMix.fireLevel(low: false)).isSilent == false)
+        #expect(SoundMix.fireLevel(low: true) < SoundMix.fireLevel(low: false))
+        #expect(SoundMix.fireLevel(low: false) <= 1)
     }
 
     @Test func cricketsAreShortChirpsWithQuietBetween() {

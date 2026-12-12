@@ -31,26 +31,49 @@ public enum Handover {
         kind == .snow || kind == .hail || kind == .aurora
     }
 
+    /// Whether it is cold enough in this weather for penguins to be out. Sleet is no weather
+    /// for snow to keep in, but it is winter all the same.
+    public static func isCold(_ kind: EffectKind) -> Bool {
+        isFreezing(kind) || kind == .sleet
+    }
+
+    /// Whether two kinds of weather are one and the same thing falling, only colder or milder:
+    /// snow and sleet. Changing from one to the other is not a change of weather so much as a
+    /// change in the snow, and what lies on the windows carries on from where it is.
+    public static func isSameFall(_ one: EffectKind, _ other: EffectKind) -> Bool {
+        let wintry: Set<EffectKind> = [.snow, .sleet]
+        return one == other || (wintry.contains(one) && wintry.contains(other))
+    }
+
     /// Settled snow, icicles, frost, snowmen and snowballs.
     public static func snow(under kind: EffectKind) -> Aftermath {
         switch kind {
         case .snow, .hail, .aurora: return .keeps
         // Rain washes it away.
         case .rain: return .goes(over: 30)
+        // Sleet is barely above freezing: it wets the snow and takes it slowly.
+        case .sleet: return .goes(over: 200)
         // Fog is damp, and eats snow faster than dry air does.
         case .fog: return .goes(over: 60)
+        // A sandstorm is hot and dry.
+        case .sandstorm: return .goes(over: 50)
         // Anything else is mild, and it thaws at its own pace.
-        case .leaves, .sakura, .fireflies, .meteors, .clear: return .goes(over: 80)
+        case .leaves, .sakura, .fireflies, .meteors, .cloudy, .clear: return .goes(over: 80)
         }
     }
 
     /// Rain water: the film on window tops and the puddles on the ground.
     public static func water(under kind: EffectKind) -> Aftermath {
         switch kind {
-        case .rain: return .keeps
+        // Sleet is as wet as rain.
+        case .rain, .sleet: return .keeps
         case .snow, .hail, .aurora: return .freezes(goneIn: 70)
         // Nothing dries in a fog.
         case .fog: return .goes(over: 120)
+        // And nothing dries faster than in a hot wind.
+        case .sandstorm: return .goes(over: 25)
+        // Under cloud it dries, but not as fast as in the sun.
+        case .cloudy: return .goes(over: 60)
         case .leaves, .sakura, .fireflies, .meteors, .clear: return .goes(over: 40)
         }
     }
@@ -61,9 +84,22 @@ public enum Handover {
         switch kind {
         // The first snow covers them where they lie.
         case .snow: return .keeps
-        // Rain and hail beat them off the edges.
-        case .rain, .hail: return .goes(over: 25)
-        case .leaves, .sakura, .fireflies, .meteors, .fog, .aurora, .clear: return .goes(over: 45)
+        // Rain, sleet and hail beat them off the edges.
+        case .rain, .sleet, .hail: return .goes(over: 25)
+        // A sandstorm blows them clean away.
+        case .sandstorm: return .goes(over: 15)
+        case .leaves, .sakura, .fireflies, .meteors, .fog, .cloudy, .aurora, .clear: return .goes(over: 45)
+        }
+    }
+
+    /// Sand a sandstorm left lying. Nothing but another sandstorm keeps it: rain washes it
+    /// off, and in anything else it trickles away off the ends of what it lies on.
+    public static func sand(under kind: EffectKind) -> Aftermath {
+        switch kind {
+        case .sandstorm: return .keeps
+        case .rain, .sleet: return .goes(over: 35)
+        case .snow, .hail, .leaves, .sakura, .fireflies, .meteors, .fog, .cloudy, .aurora, .clear:
+            return .goes(over: 90)
         }
     }
 

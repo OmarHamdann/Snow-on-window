@@ -13,6 +13,22 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     case sendFlyBy
     /// Saves a picture of the weather as the app has drawn it.
     case postcard
+    /// Mists the glass over round the pointer, as breathing on it does, to write in.
+    case breatheOnGlass
+    /// Crumbs fall from where the pointer is onto whatever is below it, and the birds come for them.
+    case scatterCrumbs
+    /// A small whirlwind runs along whatever is below the pointer, lifting what lies there.
+    case sendWhirlwind
+    /// A paper plane is thrown from where the pointer is, and glides on the wind.
+    case throwPaperPlane
+    /// A string of soap bubbles from where the pointer is.
+    case blowBubbles
+    /// A dandelion clock is blown from where the pointer is, and its seeds drift off.
+    case blowDandelion
+    /// Lights the campfire on the Dock, or puts it out.
+    case lightCampfire
+    /// Turns the warm lamp under the pointer on or off.
+    case warmLamp
     /// A snowball flies to where the pointer is and breaks there.
     case throwSnowball
     /// A handful of snowballs, one after another, round where the pointer is.
@@ -21,6 +37,8 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     case rollSnowball
     /// A snowman is built on the ground below the pointer.
     case buildSnowman
+    /// Snowballs are stacked into a wall, an arch or a snow lantern on the ground below the pointer.
+    case buildWithSnowballs
     /// A penguin drops in where the pointer is.
     case addPenguin
     case sendSnowplough
@@ -40,6 +58,15 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .sendSnowplough: return "P"
         case .sendFlyBy: return "L"
         case .postcard: return "K"
+        case .breatheOnGlass: return "H"
+        case .scatterCrumbs: return "E"
+        case .sendWhirlwind: return "V"
+        case .throwPaperPlane: return "T"
+        case .blowBubbles: return "O"
+        case .blowDandelion: return "D"
+        case .lightCampfire: return "F"
+        case .warmLamp: return "M"
+        case .buildWithSnowballs: return "U"
         case .clearSnow: return "C"
         }
     }
@@ -58,6 +85,15 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .sendSnowplough: return 35
         case .sendFlyBy: return 37
         case .postcard: return 40
+        case .breatheOnGlass: return 4
+        case .scatterCrumbs: return 14
+        case .sendWhirlwind: return 9
+        case .throwPaperPlane: return 17
+        case .blowBubbles: return 31
+        case .blowDandelion: return 2
+        case .lightCampfire: return 3
+        case .warmLamp: return 46
+        case .buildWithSnowballs: return 32
         case .clearSnow: return 8
         }
     }
@@ -66,7 +102,9 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     /// weather come first in the list.
     public var needsSnow: Bool {
         switch self {
-        case .toggleWeather, .nextScene, .sendFlyBy, .postcard: return false
+        case .toggleWeather, .nextScene, .sendFlyBy, .postcard, .breatheOnGlass, .scatterCrumbs,
+             .sendWhirlwind, .throwPaperPlane, .blowBubbles, .blowDandelion, .lightCampfire, .warmLamp:
+            return false
         default: return true
         }
     }

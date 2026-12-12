@@ -300,6 +300,21 @@ final class PenguinFigure {
         pose(flippers: Self.restAngles)
     }
 
+    // MARK: - On the ice
+
+    /// Glides: leaning into it, with its flippers held out behind for balance.
+    func startSkating() {
+        tilt.removeAnimation(forKey: "waddle")
+        Self.animate(tilt, "transform.rotation.z", to: -0.19, duration: 0.25, timing: .easeOut)
+        pose(flippers: [-0.95, 0.62])
+    }
+
+    /// Straightens up again at the end of a glide.
+    func stopSkating() {
+        Self.animate(tilt, "transform.rotation.z", to: 0, duration: 0.3)
+        pose(flippers: Self.restAngles)
+    }
+
     // MARK: - In the hand
 
     /// Wriggles while it is held.

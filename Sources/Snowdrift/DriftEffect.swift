@@ -111,6 +111,18 @@ final class DriftEffect: EffectEngine {
         pointer = point
     }
 
+    /// A whirlwind takes up the leaves or petals lying where its foot is, and they flutter
+    /// down again further along.
+    func whirl(over owner: Surface.Owner, stretch: ClosedRange<CGFloat>, at point: CGPoint, toward direction: CGFloat) {
+        let reach = (stretch.upperBound - stretch.lowerBound) / 2 + 6
+        catchUp()
+        simulation.sweep(
+            at: CGPoint(x: point.x, y: point.y + 4),
+            velocity: CGVector(dx: direction * 260, dy: 140),
+            radius: reach
+        )
+    }
+
     /// Flicks away whatever the pointer brushed past since the last look.
     private func sweep() {
         let before = watch.position

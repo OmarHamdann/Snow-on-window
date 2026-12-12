@@ -47,6 +47,91 @@ enum Artwork {
         }
     }
 
+    // MARK: - Sand
+
+    /// A grain of sand on the wind: a short streak, soft at both ends, lying along its way.
+    static func sandStreak() -> CGImage? {
+        draw(width: 64, height: 16) { context in
+            context.scaleBy(x: 1, y: 0.25)
+            radialGlow(context, radius: 32,
+                       colors: [color(0.93, 0.78, 0.50, 0.95), color(0.90, 0.72, 0.44, 0.6), color(0.86, 0.66, 0.38, 0)],
+                       locations: [0, 0.45, 1])
+        }
+    }
+
+    /// A grain of sand falling: a small dot, darker at the rim so that it shows against a
+    /// pale window as well as a dark one.
+    static func sandGrain() -> CGImage? {
+        draw(pixels: 32) { context in
+            radialGlow(context, radius: 16,
+                       colors: [color(0.95, 0.82, 0.56), color(0.88, 0.70, 0.42), color(0.66, 0.48, 0.26, 0.85), color(0.66, 0.48, 0.26, 0)],
+                       locations: [0, 0.5, 0.72, 1])
+        }
+    }
+
+    /// A puff of dust, where sand lands hard or a dune gives way.
+    static func dust() -> CGImage? {
+        draw(pixels: 64) { context in
+            radialGlow(context, radius: 30,
+                       colors: [color(0.90, 0.76, 0.52, 0.7), color(0.88, 0.72, 0.46, 0.38), color(0.86, 0.68, 0.42, 0)],
+                       locations: [0, 0.45, 1])
+        }
+    }
+
+    /// A speck of dust going round in a whirlwind.
+    static func whirlDust() -> CGImage? {
+        draw(pixels: 48) { context in
+            radialGlow(context, radius: 22,
+                       colors: [color(0.80, 0.75, 0.66, 0.9), color(0.78, 0.73, 0.64, 0.5), color(0.76, 0.71, 0.62, 0)],
+                       locations: [0, 0.5, 1])
+        }
+    }
+
+    /// The body of a whirlwind: a faint column, narrow at the foot and wide at the top, thickest
+    /// down its middle. The rings and specks that make it look as if it were turning go on top.
+    static func whirlBody(red: CGFloat, green: CGFloat, blue: CGFloat) -> CGImage? {
+        let width = Whirlwind.topWidth + 14
+        let height = Whirlwind.height + 8
+        return drawPoints(width: width, height: height) { context in
+            // Thin slices one on another, each a soft-edged band as wide as the funnel is there.
+            let slices = 28
+            for slice in 0..<slices {
+                let share = (CGFloat(slice) + 0.5) / CGFloat(slices)
+                let across = Whirlwind.width(atHeight: Whirlwind.height * share) + 6
+                let y = 2 + Whirlwind.height * share
+                let lean = -9 * pow(share, 1.6)
+                context.saveGState()
+                context.translateBy(x: width / 2 + 4 + lean, y: y)
+                context.scaleBy(x: across / 2 / 10, y: 0.42)
+                radialGlow(context, radius: 10,
+                           colors: [color(red, green, blue, 0.085), color(red, green, blue, 0.05), color(red, green, blue, 0)],
+                           locations: [0, 0.55, 1])
+                context.restoreGState()
+            }
+        }
+    }
+
+    /// A veil of blown sand: a long soft smear, thicker in places, that tails off at both ends.
+    static func sandVeil(seed: UInt64) -> CGImage? {
+        var generator = SeededGenerator(seed: seed)
+        let width: CGFloat = 640
+        let height: CGFloat = 128
+        return draw(width: Int(width), height: Int(height)) { context in
+            for index in 0..<26 {
+                let along = CGFloat(index) / 25 - 0.5
+                let radius = width * CGFloat.random(in: 0.07...0.14, using: &generator) * (1 - 1.5 * along * along)
+                let alpha = CGFloat.random(in: 0.09...0.17, using: &generator)
+                context.saveGState()
+                context.translateBy(x: along * width * 0.7, y: height * CGFloat.random(in: -0.16...0.16, using: &generator))
+                context.scaleBy(x: 1, y: CGFloat.random(in: 0.2...0.36, using: &generator))
+                radialGlow(context, radius: radius,
+                           colors: [color(0.90, 0.75, 0.50, alpha), color(0.88, 0.71, 0.45, alpha * 0.5), color(0.86, 0.68, 0.42, 0)],
+                           locations: [0, 0.5, 1])
+                context.restoreGState()
+            }
+        }
+    }
+
     // MARK: - Leaves
 
     /// Autumn leaves: two outlines in four colours, each with a midrib, side veins and a stem.
@@ -1169,6 +1254,13 @@ enum Artwork {
         all.append(contentsOf: colonyCatalogue())
         all.append(contentsOf: animalCatalogue())
         all.append(contentsOf: occasionCatalogue() + iglooCatalogue() + gamesCatalogue() + flyByCatalogue())
+        all.append(contentsOf: cloudCatalogue())
+        all.append(contentsOf: glassCatalogue())
+        all.append(contentsOf: birdCatalogue())
+        all.append(contentsOf: foxCatalogue())
+        all.append(contentsOf: duckCatalogue())
+        all.append(contentsOf: gardenCatalogue())
+        all.append(contentsOf: airToyCatalogue())
         return all
     }
 }

@@ -147,6 +147,18 @@ struct SettingsView: View {
 
     private var winterExtras: some View {
         Section {
+            VStack(alignment: .leading, spacing: 2) {
+                Picker(L10n.text("menu.snowKind", "Kind of Snow"), selection: model.binding(\.snowCondition)) {
+                    ForEach(SnowCondition.choices, id: \.self) { kind in
+                        Text(kind.localizedName).tag(kind)
+                    }
+                }
+                note(L10n.text(
+                    "menu.snowKind.tip",
+                    "Powder is light: the wind blows it about and it packs badly. Wet snow is heavy: it sticks where it lands, stands up steeply, hangs over the edges of windows and packs into bigger snowballs. Sleet lays slush whichever is chosen, and with Match Real Weather the temperature decides."
+                ))
+            }
+
             Toggle(L10n.text("winter.snowballs", "Throw Snowballs on Click"), isOn: model.binding(\.throwsSnowballs))
             Toggle(
                 L10n.text("winter.autoPlough", "Snowplough Clears the Dock"),
@@ -164,6 +176,7 @@ struct SettingsView: View {
             switchRow(.snowDrawing)
             switchRow(.tinCans)
             switchRow(.skittles)
+            switchRow(.remembersSnow)
 
             Toggle(isOn: model.binding(\.iceAndFrost)) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -192,6 +205,21 @@ struct SettingsView: View {
                 Button(L10n.text("winter.removeSnowmen", "Remove All Snowmen")) { model.actions.removeAllSnowmen() }
                     .disabled(model.snowmanCount == 0)
                 Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    playButton(.buildWall)
+                    playButton(.buildArch)
+                    Spacer(minLength: 0)
+                }
+                HStack {
+                    playButton(.buildLantern)
+                    Spacer(minLength: 0)
+                }
+                note(L10n.text(
+                    "settings.snowWorks.note",
+                    "Each is built of snowballs that roll in gathering the snow that lies there. A snowball knocks out the ball it hits and whatever rested on it; take the top ball out of an arch and the whole span comes down. Moving the window gently leaves them standing, a hard shake takes the top off, and a harder one brings the lot down. What falls breaks and is snow again. They thaw by the fire, under the warm lamp and when the snow stops. A lantern's candle glows at night."
+                ))
             }
             HStack {
                 actionButton(.addPenguin)
@@ -251,6 +279,15 @@ struct SettingsView: View {
     private var sights: some View {
         Section(L10n.text("menu.sights", "Sights and Sounds")) {
             switchRow(.animals)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    actionButton(.scatterCrumbs)
+                        .disabled(!model.actions.canSavePostcard())
+                    Spacer(minLength: 0)
+                }
+                if let tip = ShortcutAction.scatterCrumbs.localizedTip { note(tip) }
+            }
+            switchRow(.garden)
             switchRow(.sounds)
             LabeledContent(L10n.text("settings.volume", "Volume")) {
                 Slider(value: model.binding(\.soundVolume), in: 0...1) {
@@ -262,6 +299,28 @@ struct SettingsView: View {
                 }
             }
             .disabled(!model.settings.sounds)
+            switchRow(.clouds)
+            switchRow(.skyCalendar)
+            switchRow(.whirlwinds)
+            HStack {
+                actionButton(.sendWhirlwind)
+                    .disabled(!model.actions.canSavePostcard())
+                Spacer(minLength: 0)
+            }
+            switchRow(.rainOnGlass)
+            switchRow(.mistedGlass)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    // There is glass to breathe on wherever there is weather showing.
+                    actionButton(.breatheOnGlass)
+                        .disabled(!model.actions.canSavePostcard())
+                    Spacer(minLength: 0)
+                }
+                note(L10n.text(
+                    "sights.breathe.tip",
+                    "Mists a patch of the glass over, as breathing on a window does, in any weather: round the pointer when the shortcut is pressed. Write in it with the pointer. It clears by itself in about half a minute."
+                ))
+            }
             switchRow(.flyBys)
             HStack {
                 actionButton(.sendFlyBy)
@@ -270,6 +329,25 @@ struct SettingsView: View {
             }
             switchRow(.kite)
             switchRow(.paperBoats)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    actionButton(.throwPaperPlane)
+                    actionButton(.blowBubbles)
+                    Spacer(minLength: 0)
+                }
+                .disabled(!model.actions.canSavePostcard())
+                HStack {
+                    actionButton(.blowDandelion)
+                    Spacer(minLength: 0)
+                }
+                .disabled(!model.actions.canSavePostcard())
+                note(L10n.text(
+                    "settings.toys.note",
+                    "A paper plane glides, stalls and swoops with the wind, and comes down on a window, the Dock or the bottom of the screen. Soap bubbles and dandelion seeds drift on the wind and settle. With the shortcuts they start from the pointer; from here, from the middle of the screen. Sweep the pointer quickly past a plane that is lying to flick it up again, touch a bubble to burst it, and brush past seeds to lift them."
+                ))
+            }
+            switchRow(.campfire)
+            switchRow(.warmLamp)
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     actionButton(.postcard)
@@ -386,7 +464,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 note(L10n.text(
                     "settings.shortcuts.note",
-                    "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first four work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off."
+                    "macOS tells Snowdrift when one of these is pressed, and nothing else you type. The last eight work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off."
                 ))
                 if !model.refusedShortcuts.isEmpty {
                     note(L10n.format(

@@ -266,7 +266,9 @@ struct SettingsTests {
         let settings = Settings(defaults: defaults)
         settings.effect = .meteors
         #expect(Settings(defaults: defaults).effect == .meteors)
-        #expect(EffectKind.allCases.count == 10)
+        settings.effect = .sandstorm
+        #expect(Settings(defaults: defaults).effect == .sandstorm)
+        #expect(EffectKind.allCases.count == 13)
     }
 
     @Test func fogNorthernLightsAndAClearSkyAreKindsOfWeatherToo() {
@@ -737,5 +739,79 @@ struct VersionThreeSettingsTests {
         settings.iceAndFrost = true
         #expect(heard.count == 2)
         #expect(Settings(defaults: defaults).iceAndFrost)
+    }
+}
+
+@Suite("Settings for version 4")
+struct VersionFourSettingsTests {
+    private func makeSettings() -> (Settings, UserDefaults) {
+        let defaults = InMemoryDefaults()
+        return (Settings(defaults: defaults), defaults)
+    }
+
+    @Test func cloudsComeWithTheWeatherUntilSwitchedOff() {
+        let (settings, defaults) = makeSettings()
+        #expect(settings.clouds)
+        let heard = Announcements(of: settings)
+        settings.clouds = false
+        #expect(heard.count == 1)
+        #expect(!Settings(defaults: defaults).clouds)
+    }
+
+    @Test func theGlassIsRainedOnAndMistsOverUntilSwitchedOff() {
+        let (settings, defaults) = makeSettings()
+        #expect(settings.rainOnGlass)
+        #expect(settings.mistedGlass)
+        let heard = Announcements(of: settings)
+        settings.rainOnGlass = false
+        #expect(heard.count == 1)
+        // The one is not the other.
+        #expect(settings.mistedGlass)
+        settings.mistedGlass = false
+        #expect(heard.count == 2)
+        let again = Settings(defaults: defaults)
+        #expect(!again.rainOnGlass)
+        #expect(!again.mistedGlass)
+    }
+
+    @Test func theSnowIsOrdinaryUntilAnotherKindIsChosen() {
+        let (settings, defaults) = makeSettings()
+        #expect(settings.snowCondition == .ordinary)
+        let heard = Announcements(of: settings)
+        settings.snowCondition = .wet
+        #expect(heard.count == 1)
+        #expect(Settings(defaults: defaults).snowCondition == .wet)
+        settings.snowCondition = .powder
+        #expect(Settings(defaults: defaults).snowCondition == .powder)
+
+        // Slush is what sleet brings, never what is chosen.
+        settings.snowCondition = .slush
+        #expect(settings.snowCondition == .ordinary)
+        // Whatever else is found in the store reads as ordinary snow.
+        defaults.set("granular", forKey: "snowCondition")
+        #expect(Settings(defaults: defaults).snowCondition == .ordinary)
+        defaults.set("slush", forKey: "snowCondition")
+        #expect(Settings(defaults: defaults).snowCondition == .ordinary)
+    }
+
+    @Test func scenesLeaveTheKindOfSnowAloneAndARecipeThatNamesOneSetsIt() {
+        let (settings, _) = makeSettings()
+        for scene in WeatherScene.allCases { #expect(scene.recipe.condition == nil) }
+
+        settings.snowCondition = .wet
+        WeatherScene.blizzard.recipe.apply(to: settings)
+        #expect(settings.snowCondition == .wet)
+        #expect(WeatherScene.blizzard.recipe.matches(settings))
+        #expect(WeatherScene.current(in: settings) == .blizzard)
+
+        // Real weather knows how cold it is, and says so.
+        var cold = WeatherScene.blizzard.recipe
+        cold.condition = .powder
+        #expect(!cold.matches(settings))
+        cold.apply(to: settings)
+        #expect(settings.snowCondition == .powder)
+        #expect(cold.matches(settings))
+        // It is still a blizzard, whatever the snow is like.
+        #expect(WeatherScene.current(in: settings) == .blizzard)
     }
 }

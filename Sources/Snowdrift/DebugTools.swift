@@ -30,7 +30,7 @@ import SnowCore
 ///   `hidden=off` (as if the weather were covered, as it is while Mission Control is showing).
 ///   Also `language=ar` (or `en`, `system`), `menu` (prints the menu as text), `settings` (opens the
 ///   settings window), `settings=close`, and `settings=shot` (saves a picture of the settings window
-///   in the snapshot folder without showing it).
+///   in the snapshot folder without showing it), and `quit` (quits as the menu's Quit does).
 ///   For version 2: `scene=blizzard` (the names are those of `WeatherScene`), `gusts=on` and
 ///   `gusts=off`, `trigger=squall` (brings a squall on now, in rain and hail; in snow, leaves and
 ///   petals the first one comes nineteen seconds after the weather starts),
@@ -263,11 +263,16 @@ final class DebugTools {
         return total == 0 ? 0 : Double(clear) / Double(total)
     }
 
+    /// What pictures are flattened onto: dark, so that white snow is seen, or white when
+    /// `SNOWDRIFT_SNAPSHOT_BACKDROP=white` asks to see how things look over a pale window.
+    static let usualBackdrop: CGColor = ProcessInfo.processInfo.environment["SNOWDRIFT_SNAPSHOT_BACKDROP"] == "white"
+        ? CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        : CGColor(srgbRed: 0.1, green: 0.13, blue: 0.2, alpha: 1)
+
     /// Flattens the transparent overlay onto a dark backdrop so white snow is visible, then saves it.
-    static func writePNG(
-        _ image: CGImage, to url: URL,
-        backdrop: CGColor = CGColor(srgbRed: 0.1, green: 0.13, blue: 0.2, alpha: 1)
-    ) {
+    /// - Parameter backdrop: What to flatten it onto, if not the usual.
+    static func writePNG(_ image: CGImage, to url: URL, backdrop chosen: CGColor? = nil) {
+        let backdrop = chosen ?? usualBackdrop
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil,

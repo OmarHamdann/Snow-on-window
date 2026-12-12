@@ -6,18 +6,26 @@ public struct SoundMix: Equatable, Sendable {
     public var hail: Double
     public var wind: Double
     public var crickets: Double
+    /// A campfire crackling. Not of the weather: it is heard while one is burning.
+    public var fire: Double
 
-    public init(rain: Double = 0, hail: Double = 0, wind: Double = 0, crickets: Double = 0) {
+    public init(rain: Double = 0, hail: Double = 0, wind: Double = 0, crickets: Double = 0, fire: Double = 0) {
         self.rain = rain
         self.hail = hail
         self.wind = wind
         self.crickets = crickets
+        self.fire = fire
     }
 
     public static let silence = SoundMix()
 
     public var isSilent: Bool {
-        max(rain, hail, wind, crickets) <= 0.001
+        max(rain, hail, wind, crickets, fire) <= 0.001
+    }
+
+    /// How loud a campfire is: less so when it burns low in the wet.
+    public static func fireLevel(low: Bool) -> Double {
+        low ? 0.32 : 0.55
     }
 
     /// What a kind of weather sounds like.
@@ -36,11 +44,16 @@ public struct SoundMix: Equatable, Sendable {
         case .rain: return SoundMix(rain: 0.3 + 0.7 * amount, wind: 0.5 * blow)
         case .hail: return SoundMix(rain: 0.15 * amount, hail: 0.35 + 0.65 * amount, wind: 0.5 * blow)
         case .snow: return SoundMix(wind: 0.08 + 0.75 * blow)
+        // Sleet is heard, though not as loudly as rain: half of it is snow.
+        case .sleet: return SoundMix(rain: 0.12 + 0.3 * amount, wind: 0.1 + 0.6 * blow)
+        // A sandstorm is wind before anything, with the hiss of the grains under it.
+        case .sandstorm: return SoundMix(rain: 0.05 + 0.08 * amount, wind: min(0.5 + 0.5 * blow, 1))
         case .leaves: return SoundMix(wind: 0.12 + 0.6 * blow)
         case .sakura: return SoundMix(wind: 0.05 + 0.45 * blow)
         case .fireflies: return SoundMix(crickets: 0.35 + 0.35 * amount)
         case .meteors: return SoundMix(wind: 0.05, crickets: 0.12)
         case .fog: return .silence
+        case .cloudy: return SoundMix(wind: 0.04 + 0.4 * blow)
         case .aurora: return SoundMix(wind: 0.1)
         case .clear: return isNight ? SoundMix(crickets: 0.3) : .silence
         }
@@ -62,6 +75,8 @@ public enum SoundSynth {
         public var hail: [Float]
         public var wind: [Float]
         public var crickets: [Float]
+        /// A campfire: a low roar, and the sticks cracking.
+        public var fire: [Float]
         /// Claps of thunder, each different.
         public var thunder: [[Float]]
         /// Fireworks bursting, each different.
@@ -74,6 +89,8 @@ public enum SoundSynth {
         public var clack: [[Float]]
         /// Everything is down: two notes, as of a small bell.
         public var chime: [Float]
+        /// A whirlwind: air rushing, rising and falling away.
+        public var whoosh: [Float]
     }
 
     public static func all() -> Sounds {
@@ -82,12 +99,14 @@ public enum SoundSynth {
             hail: hail(seconds: 7, seed: 0x4A1),
             wind: wind(seconds: 13, seed: 0x1D),
             crickets: crickets(seconds: 8, seed: 0xC71C),
+            fire: fire(seconds: 11, seed: 0xF1),
             thunder: [thunder(seed: 1), thunder(seed: 2), thunder(seed: 3)],
             fireworks: [firework(seed: 1), firework(seed: 2), firework(seed: 3)],
             pop: pop(seed: 5),
             clatter: [clatter(seed: 1), clatter(seed: 2), clatter(seed: 3)],
             clack: [clack(seed: 1), clack(seed: 2)],
-            chime: chime()
+            chime: chime(),
+            whoosh: whoosh(seed: 3)
         )
     }
 
@@ -297,6 +316,38 @@ public enum SoundSynth {
         return out.map { min(max($0 * 0.5, -0.98), 0.98) }
     }
 
+    /// A fire burning: a soft low roar that swells and sinks, and the sticks cracking, most of
+    /// them quietly and one now and then with a sharp snap.
+    public static func fire(seconds: Double, seed: UInt64) -> [Float] {
+        var generator = SeededGenerator(seed: seed &+ 0xF12E)
+        let count = Int(seconds * sampleRate)
+        let overlap = Int(0.5 * sampleRate)
+        var low = LowPass(cutoff: 380)
+        var lower = LowPass(cutoff: 380)
+        var swell = LowPass(cutoff: 1.2)
+        var roar = [Float](repeating: 0, count: count + overlap)
+        for index in 0..<roar.count {
+            let breath = min(max(1 + 30 * swell.step(noise(&generator)), 0.45), 1.7)
+            roar[index] = lower.step(low.step(noise(&generator))) * breath
+        }
+        var out = leveled(joined(roar, overlap: overlap), to: 0.045)
+        // The cracks: short bursts of noise, sharp at the start and gone in a few hundredths of a second.
+        for _ in 0..<Int(seconds * 7) {
+            let first = Int(chance(&generator) * Double(count))
+            let sharp = chance(&generator) < 0.17
+            let loud = Float(sharp ? 0.4 + 0.35 * chance(&generator) : 0.07 + 0.18 * chance(&generator))
+            let lasts = sharp ? 0.012 + 0.02 * chance(&generator) : 0.004 + 0.012 * chance(&generator)
+            let length = max(Int(lasts * sampleRate), 8)
+            var tone = LowPass(cutoff: sharp ? 5200 : 3200)
+            for step in 0..<length {
+                let fade = Float(exp(-5 * Double(step) / Double(length)))
+                // What runs off the end comes round to the start, as the loop does.
+                out[(first + step) % count] += tone.step(noise(&generator)) * fade * loud
+            }
+        }
+        return out.map { min(max($0, -0.98), 0.98) }
+    }
+
     /// A balloon popping: one sharp snap, gone in a tenth of a second.
     public static func pop(seed: UInt64) -> [Float] {
         var generator = SeededGenerator(seed: seed &+ 0xB0B)
@@ -340,6 +391,33 @@ public enum SoundSynth {
         let peak = out.map { abs($0) }.max() ?? 0
         guard peak > 0 else { return out }
         return out.map { $0 * 0.8 / peak }
+    }
+
+    /// A whirlwind: air rushing round, that rises in pitch as it spins up, flutters, and falls away.
+    public static func whoosh(seed: UInt64) -> [Float] {
+        var generator = SeededGenerator(seed: seed &* 0x77 &+ 0x1F)
+        let seconds = 3.2
+        let count = Int(seconds * sampleRate)
+        var body = LowPass(cutoff: 300)
+        var air = LowPass(cutoff: 900)
+        var out = [Float](repeating: 0, count: count)
+        for index in 0..<count {
+            let time = Double(index) / sampleRate
+            let along = time / seconds
+            // It swells over the first third and dies over the rest.
+            let swell = sin(Double.pi * pow(along, 0.6))
+            // Round and round: the rush comes and goes several times a second, faster as it spins up.
+            let flutter = 0.72 + 0.28 * sin(2 * Double.pi * (3 + 5 * along) * time)
+            if index % 64 == 0 {
+                body.retune(to: 220 + 520 * swell)
+                air.retune(to: 600 + 1500 * swell)
+            }
+            let white = noise(&generator)
+            out[index] = (body.step(white) * 1.6 + air.step(white) * 0.5) * Float(swell * swell * flutter)
+        }
+        let peak = out.map { abs($0) }.max() ?? 0
+        guard peak > 0 else { return out }
+        return out.map { $0 * 0.7 / peak }
     }
 
     /// A skittle of ice knocked over: one hollow clack, a little glassy.

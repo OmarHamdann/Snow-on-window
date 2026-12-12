@@ -49,6 +49,10 @@ protocol WinterExtras: AnyObject {
     ///   - onAnEdge: It broke by coming down on something flat, not against something in its way.
     func scatterSnow(ofBallWithRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool)
 
+    /// The same, for a ball that crumbles where it comes down and leaves no mark: one that has
+    /// fallen out of something built of snowballs, and is one of many.
+    func crumbleSnow(ofBallWithRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool)
+
     /// Something has landed in the snow lying on a stretch of an edge, and knocks a share of it into the air.
     /// - Parameter stretch: In scene coordinates along the edge.
     func kickUpSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat)
@@ -97,6 +101,10 @@ struct EffectOptions: Equatable {
     var isNight = false
     /// Rain: a paper boat floats on a puddle that is wide enough for one.
     var paperBoats = true
+    /// Snow: what the snow is like. Powder blows about, wet snow sticks, and in sleet it is slush.
+    var snow = SnowCondition.ordinary
+    /// Rain: a duck brings her ducklings to a puddle that is wide enough for them.
+    var ducks = true
 }
 
 @MainActor
@@ -172,6 +180,32 @@ protocol EffectEngine: AnyObject {
     /// The height of the strip along the top of the screen that the weather is hidden behind: the menu bar.
     var topInset: CGFloat { get set }
 
+    /// Called when something happens in the weather that is worth remembering having seen.
+    var onSighting: ((Sighting) -> Void)? { get set }
+
+    /// What is warm on this screen just now, in scene coordinates: a fire, a lamp. What the
+    /// weather has set down near one melts.
+    var heat: [HeatSource] { get set }
+
+    /// What the weather has left lying on every edge, for writing down. Nothing, for weather
+    /// that leaves nothing lying.
+    func keptPiles() -> [KeptPile]
+
+    /// Puts back what was lying when the app was last open, as soon as the edges are known,
+    /// with as much again on top as fell while it was closed: `fallen` points deep.
+    func restore(_ kept: [KeptPile], fallen: CGFloat)
+
+    /// It went on falling while nobody was looking: everything is this much deeper.
+    func addFall(depth: CGFloat)
+
+    /// How deep what lies is at its deepest, in points.
+    var deepestSnow: CGFloat { get }
+
+    /// A whirlwind is passing over a stretch of an edge, in scene coordinates, with its foot at
+    /// `point` and going the way `direction` says (+1 right, -1 left). Whatever the weather
+    /// has left lying there is lifted, and comes down again further on.
+    func whirl(over owner: Surface.Owner, stretch: ClosedRange<CGFloat>, at point: CGPoint, toward direction: CGFloat)
+
     /// Developer aid: makes something that normally happens now and then happen at once.
     /// Returns whether the effect knew what was meant.
     func debugTrigger(_ name: String) -> Bool
@@ -209,6 +243,19 @@ extension EffectEngine {
         get { 0 }
         set {}
     }
+    var onSighting: ((Sighting) -> Void)? {
+        get { nil }
+        set {}
+    }
+    var heat: [HeatSource] {
+        get { [] }
+        set {}
+    }
+    func keptPiles() -> [KeptPile] { [] }
+    func restore(_ kept: [KeptPile], fallen: CGFloat) {}
+    func addFall(depth: CGFloat) {}
+    var deepestSnow: CGFloat { 0 }
+    func whirl(over owner: Surface.Owner, stretch: ClosedRange<CGFloat>, at point: CGPoint, toward direction: CGFloat) {}
     func debugTrigger(_ name: String) -> Bool { false }
     func debugLayDown(depth: CGFloat) {}
     func debugLines() -> [String] { [] }

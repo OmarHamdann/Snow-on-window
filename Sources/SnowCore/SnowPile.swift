@@ -135,6 +135,31 @@ public struct SnowPile: Equatable, Sendable {
         return a + (b - a) * fraction
     }
 
+    /// Puts back snow that was lying here before: so deep in each column, from the left end.
+    /// Columns there is no word of keep what they have. Nothing is put back deeper than a
+    /// column can ever stand, or less deep than nothing.
+    public mutating func restore(heights kept: [CGFloat]) {
+        for index in heights.indices where index < kept.count {
+            let depth = kept[index]
+            guard depth.isFinite else { continue }
+            heights[index] = min(max(depth, 0), configuration.maxHeight * 1.5)
+        }
+    }
+
+    /// Adds a fall of snow to the columns given: so much deeper in each, as far as each has room.
+    /// - Returns: How much was added, in square points.
+    public mutating func addFall(depth: CGFloat, to columns: Range<Int>, unevenness: (Int) -> CGFloat = { _ in 1 }) -> CGFloat {
+        var added: CGFloat = 0
+        for index in columns.clamped(to: heights.indices) {
+            let room = limits[index] - heights[index]
+            guard room > 0 else { continue }
+            let more = min(max(depth * unevenness(index), 0), room)
+            heights[index] += more
+            added += more
+        }
+        return added * configuration.columnWidth
+    }
+
     private static let kernel: [CGFloat] = [1, 4, 6, 4, 1]
 
     /// Adds snow around `x`, spread over a few columns so the surface stays smooth.
@@ -171,11 +196,20 @@ public struct SnowPile: Equatable, Sendable {
     ///   either end of these stops where another window covers the edge, or where the screen ends.
     ///   The snow carries on out of sight there, so nothing drops off: that end is a wall. Nil
     ///   treats every end of every stretch as open.
-    public mutating func relax(exposed: [Range<Int>], open: Range<Int>? = nil, passes: Int = 2) -> Relaxation {
+    /// - Parameter slope: The steepest the snow stands, if not the pile's own `maxSlope`: wet snow
+    ///   stands steeper than dry.
+    /// - Parameter edges: How high the snow may stand at the left and the right open end, if not
+    ///   the pile's own `edgeHeight`: an overhang beyond an end holds that end up.
+    public mutating func relax(
+        exposed: [Range<Int>], open: Range<Int>? = nil, passes: Int = 2,
+        slope: CGFloat? = nil, edges: (left: CGFloat, right: CGFloat)? = nil
+    ) -> Relaxation {
         var result = Relaxation()
         let width = configuration.columnWidth
-        let maxStep = configuration.maxSlope * width
+        let maxStep = (slope ?? configuration.maxSlope) * width
         let edgeHeight = configuration.edgeHeight
+        let leftEdge = edges?.left ?? edgeHeight
+        let rightEdge = edges?.right ?? edgeHeight
 
         for pass in 0..<passes {
             for range in exposed {
@@ -190,7 +224,7 @@ public struct SnowPile: Equatable, Sendable {
                     for index in pairs.reversed() { settle(index, maxStep: maxStep, moved: &result.moved) }
                 }
 
-                guard edgeHeight.isFinite else { continue }
+                guard leftEdge.isFinite || rightEdge.isFinite else { continue }
                 let ends: [(Int, CGFloat)] = range.count == 1
                     ? [(range.lowerBound, 0)]
                     : [(range.lowerBound, -1), (range.upperBound - 1, 1)]
@@ -202,7 +236,9 @@ public struct SnowPile: Equatable, Sendable {
                         if direction > 0, !atRightEnd { continue }
                         if direction == 0, !atLeftEnd, !atRightEnd { continue }
                     }
-                    let excess = heights[index] - edgeHeight
+                    // A stretch one column long has both ends at once, and the lower one decides.
+                    let limit = direction < 0 ? leftEdge : (direction > 0 ? rightEdge : min(leftEdge, rightEdge))
+                    let excess = heights[index] - limit
                     guard excess > 0.01 else { continue }
                     let amount = excess * 0.5
                     heights[index] -= amount
@@ -232,6 +268,66 @@ public struct SnowPile: Equatable, Sendable {
             heights[index + 1] -= amount
         }
         moved += amount
+    }
+
+    /// What a wind blowing along the edge did to the snow on it.
+    public struct Drifting: Equatable, Sendable {
+        /// Total height that changed columns; near zero means the wind moved nothing.
+        public var moved: CGFloat = 0
+        /// Snow carried clear of the downwind end of the edge, in square points.
+        public var carriedOff: CGFloat = 0
+    }
+
+    /// Lets a wind blowing along the edge carry loose snow downwind: each column hands a share
+    /// of what stands above the sheltered depth to the next. The upwind end is scoured, and the
+    /// snow fetches up wherever it can go no further: against a wall, which is where a stretch
+    /// stops short of the end of the edge, or over the open end and away.
+    ///
+    /// - Parameters:
+    ///   - share: The share of each column's loose snow that moves on in this step, from 0 to 1.
+    ///   - rightward: Which way the wind blows.
+    ///   - sheltered: Snow lower than this, in points, lies out of the wind and stays.
+    ///   - exposed: The stretches that can be seen; each is one unbroken stretch of edge.
+    ///   - open: The columns snow can lie on at all, as for `relax`.
+    ///   - headroom: How far above its usual limit a column can be filled by snow blown into it,
+    ///     as a share of that limit. A drift against a wall stands deeper than snow that fell there.
+    public mutating func drift(
+        share: CGFloat, rightward: Bool, sheltered: CGFloat, exposed: [Range<Int>], open: Range<Int>? = nil,
+        headroom: CGFloat = 1.3
+    ) -> Drifting {
+        var result = Drifting()
+        let share = min(max(share, 0), 1)
+        guard share > 0 else { return result }
+        let width = configuration.columnWidth
+
+        for range in exposed {
+            let range = range.clamped(to: heights.indices)
+            guard !range.isEmpty else { continue }
+            // Downwind end first, so that snow moves on by one column in a step and no further.
+            let order = rightward ? Array(range.reversed()) : Array(range)
+            let last = rightward ? range.upperBound - 1 : range.lowerBound
+            for index in order {
+                let loose = heights[index] - sheltered
+                guard loose > 0.01 else { continue }
+                var amount = loose * share
+                if index == last {
+                    // Over the end, if there is nothing there to stop it.
+                    let isOpen = open.map { rightward ? index >= $0.upperBound - 1 : index <= $0.lowerBound } ?? true
+                    guard isOpen else { continue }
+                    heights[index] -= amount
+                    result.moved += amount
+                    result.carriedOff += amount * width
+                } else {
+                    let next = rightward ? index + 1 : index - 1
+                    amount = min(amount, max(limits[next] * headroom - heights[next], 0))
+                    guard amount > 0.001 else { continue }
+                    heights[index] -= amount
+                    heights[next] += amount
+                    result.moved += amount
+                }
+            }
+        }
+        return result
     }
 
     /// Removes a share of the snow in `ranges` and returns it as clumps of roughly `clumpArea` each.
@@ -364,6 +460,34 @@ public struct SnowPile: Equatable, Sendable {
         return result
     }
 
+    /// Melts the snow that is near something warm: most right beside it, none beyond its reach.
+    ///
+    /// - Parameters:
+    ///   - x: Where the middle of the warmth is along the edge, in the pile's own coordinates.
+    ///   - above: How high the middle of it is above the edge. It may be below it.
+    ///   - radius: How far the warmth reaches, in points.
+    ///   - depth: How far snow right at the middle of it goes down, in points.
+    /// - Returns: How much went, in square points.
+    @discardableResult
+    public mutating func warm(atLocalX x: CGFloat, above: CGFloat, radius: CGFloat, depth: CGFloat) -> CGFloat {
+        guard radius > 0, depth > 0, x.isFinite, above.isFinite, !heights.isEmpty else { return 0 }
+        let width = configuration.columnWidth
+        let first = max(Int(((x - radius) / width).rounded(.down)), 0)
+        let last = min(Int(((x + radius) / width).rounded(.up)), heights.count - 1)
+        guard first <= last else { return 0 }
+        var gone: CGFloat = 0
+        for index in first...last where heights[index] > 0 {
+            let off = (CGFloat(index) + 0.5) * width - x
+            // How far the top of the snow here is from the middle of the warmth.
+            let share = HeatSource.share(atDistance: hypot(off, heights[index] - above), reach: radius)
+            guard share > 0 else { continue }
+            let lost = min(heights[index], depth * share)
+            heights[index] -= lost
+            gone += lost
+        }
+        return gone * width
+    }
+
     /// Lowers the snow everywhere by `depth` points, as a thaw does. What melts is gone.
     /// - Returns: How much went, in square points.
     @discardableResult
@@ -374,6 +498,23 @@ public struct SnowPile: Equatable, Sendable {
             let lowered = max(heights[index] - depth, 0)
             gone += heights[index] - lowered
             heights[index] = lowered
+        }
+        return gone * configuration.columnWidth
+    }
+
+    /// Takes the same share off the depth of the snow everywhere, as water seeping out of slush
+    /// does: deep slush loses more than shallow. What goes is gone.
+    /// - Returns: How much went, in square points.
+    @discardableResult
+    public mutating func seep(share: CGFloat) -> CGFloat {
+        let share = min(max(share, 0), 1)
+        guard share > 0 else { return 0 }
+        var gone: CGFloat = 0
+        for index in heights.indices where heights[index] > 0 {
+            // The last film of it goes all at once: there is no such thing as slush a hair deep.
+            let lost = heights[index] < 0.15 ? heights[index] : heights[index] * share
+            heights[index] -= lost
+            gone += lost
         }
         return gone * configuration.columnWidth
     }

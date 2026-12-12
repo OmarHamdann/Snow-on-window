@@ -18,8 +18,9 @@ struct AnimalPerchTests {
         #expect(Animal.of(.leaves) == .hedgehog)
         #expect(Animal.of(.sakura) == .butterflies)
         #expect(Animal.of(.meteors) == .owl)
-        // Snow has the penguins, which are put out by hand.
-        #expect(Animal.of(.snow) == nil)
+        // Snow has the fox, which comes by itself; the penguins are put out by hand.
+        #expect(Animal.of(.snow) == .fox)
+        #expect(Animal.of(.sleet) == nil)
         #expect(Animal.of(.hail) == nil)
         #expect(Animal.of(.fireflies) == nil)
     }

@@ -98,6 +98,26 @@ final class RainEffect: EffectEngine {
     private(set) var boatsLaunched = 0
     /// No more than this many on one screen.
     private static let boatLimit = 3
+
+    /// A duck and her ducklings, paddling to and fro on one puddle.
+    private struct DuckLine {
+        /// Which puddle, and where its middle is, by which it is known again.
+        let index: Int
+        let center: CGFloat
+        /// How far from the middle of the puddle they go.
+        var room: CGFloat
+        /// When the duck was last at the left bank setting out, on the layer's clock.
+        var setOut: CFTimeInterval
+        /// The duck first, then each duckling: where each floats, and its picture inside.
+        let carriers: [CALayer]
+        /// When they will have gone, once the water has let them down.
+        var goneAt: CFTimeInterval?
+    }
+
+    private var ducks: DuckLine?
+    private let duckImage = Artwork.duck()
+    private let ducklingImage = Artwork.duckling()
+    var onSighting: ((Sighting) -> Void)?
     /// Whether the water is drawn as ice.
     private var looksFrozen = false
     /// Where each lane of rain ends, on which edge, and how many drops a second come down it.
@@ -110,6 +130,22 @@ final class RainEffect: EffectEngine {
     /// When water that has turned to ice starts to go, and when it has gone, in the water's time.
     private var iceGoesAt: CGFloat?
     private var iceGoneAt: CGFloat?
+
+    /// What is drawn on a rink: the dark of thin ice, the cracks in it, and a hole.
+    private struct RinkMarks {
+        let thin = CAShapeLayer()
+        let cracks = CAShapeLayer()
+        let hole = CAShapeLayer()
+        var all: [CAShapeLayer] { [thin, cracks, hole] }
+    }
+
+    /// The frozen puddles that are wide enough to skate on, by which hollow each is.
+    private var rinks: [Int: IceRink] = [:]
+    private var rinkMarks: [Int: RinkMarks] = [:]
+    /// The water's time up to which the rinks have been brought.
+    private var rinkTime: CGFloat = 0
+    /// Told when a rink has come or gone, or changed in what it will carry.
+    var onRinksChanged: (() -> Void)?
 
     /// A film is drawn this much deeper than it is, to be seen at all: it is a few points of water.
     private static let filmLift: CGFloat = 1.5
@@ -210,7 +246,11 @@ final class RainEffect: EffectEngine {
     /// Rain runs itself; this is only how often it notices that windows have moved, and how often
     /// the water it leaves is looked at. Water sliding along a window that was jerked from under
     /// it is the one thing that has to be kept up with.
-    var updatesPerSecond: Int { water.hasMotion ? 30 : 5 }
+    var updatesPerSecond: Int {
+        if water.hasMotion { return 30 }
+        // Nothing is left of it but the rinks, which change by the second at most.
+        return aftermath != nil && !rinks.isEmpty && iceGoesAt == nil && iceGoneAt == nil && rainGoneAt == nil ? 1 : 5
+    }
 
     var options = EffectOptions() {
         didSet {
@@ -288,6 +328,7 @@ final class RainEffect: EffectEngine {
         catchUpWater()
         syncWater()
         syncBoats()
+        syncDucks()
 
         if options.lightning {
             let now = clock.now
@@ -358,6 +399,26 @@ final class RainEffect: EffectEngine {
     }
 
     func debugTrigger(_ name: String) -> Bool {
+        if name == "ice-thicken" {
+            // Half a minute and more of cold, all at once.
+            guard !rinks.isEmpty else { return false }
+            var carries = false
+            for (index, before) in rinks {
+                var rink = before
+                rink.advance(by: IceRink.thinFor)
+                rinks[index] = rink
+                drawRink(index)
+                if rink.bears != before.bears { carries = true }
+            }
+            if carries { onRinksChanged?() }
+            return true
+        }
+        if name == "ice-hit" {
+            // A snowball on the middle of the widest rink.
+            guard let rink = rinks.values.max(by: { $0.halfWidth < $1.halfWidth }) else { return false }
+            strikeIce(at: CGPoint(x: rink.center + 6, y: groundLevel + 10), radius: 11)
+            return true
+        }
         if name == "squall" {
             // Brings the next squall on now, by setting the clock it keeps time from.
             startedAt = clock.now - 19
@@ -387,6 +448,7 @@ final class RainEffect: EffectEngine {
         }
         filmShapes.removeAll()
         puddleShapes.removeAll()
+        removeRinks()
         shownPuddles = -1
         aftermath = nil
         rainGoneAt = nil
@@ -428,6 +490,10 @@ final class RainEffect: EffectEngine {
             + "lightning=\(strikes) slant=\(Int(field.slant)) gust=\(Int(gust)) "
             + "water=\(Int(water.totalFilmArea)) puddles=\(Int(water.puddles.totalVolume)) "
             + (boats.isEmpty ? "" : "boats=\(boats.count) ")
+            + (ducks.map { "ducks=\($0.carriers.count)@\(Int($0.center)) " } ?? "")
+            + (rinks.isEmpty ? "" : "rinks=" + rinks.sorted { $0.key < $1.key }.map { _, rink in
+                "\(Int(rink.center))±\(Int(rink.halfWidth))" + (rink.isBroken ? "(hole)" : (rink.isThin ? "(thin\(rink.cracks.isEmpty ? "" : ",cracked"))" : "(thick)"))
+            }.joined(separator: ",") + " ")
             + "drips=\(drips.count(at: clock.now))" + state
     }
 
@@ -784,6 +850,9 @@ final class RainEffect: EffectEngine {
             }
         }
         context.setAlpha(1)
+        for marks in rinkMarks.values {
+            for shape in marks.all where shape.path != nil { LayerPainter.draw(shape, in: context, fade: puddlesShown) }
+        }
         LayerPainter.draw(boatLayer, in: context, fade: puddlesShown)
         let filmsShown = CGFloat((filmLayer.presentation() ?? filmLayer).opacity)
         context.setAlpha(filmsShown)
@@ -851,6 +920,7 @@ final class RainEffect: EffectEngine {
         }
         setLooksFrozen(water.isFrozen)
         syncWater()
+        if water.isFrozen { makeRinks() } else { removeRinks() }
     }
 
     func revive() {
@@ -858,6 +928,7 @@ final class RainEffect: EffectEngine {
         aftermath = nil
         rainGoneAt = nil
         iceGoesAt = nil
+        removeRinks()
         water.isFrozen = false
         water.isDrying = false
         CALayer.withoutAnimation {
@@ -896,13 +967,20 @@ final class RainEffect: EffectEngine {
         catchUpWater()
         syncWater()
         syncBoats()
+        syncDucks()
+
+        advanceRinks()
 
         if let goes = iceGoesAt, water.time >= goes {
-            // Its time is up: by now the snow has had a minute to cover it, and it fades.
+            // Its time is up: by now the snow has had a minute to cover it, and it fades. The
+            // rinks stay, swept clear: only the ice on the windows goes, and the small puddles.
             iceGoesAt = nil
             iceGoneAt = water.time + Self.iceFade
             let now = clock.now
-            for sublayer in [filmLayer, puddleLayer] {
+            let going: [CALayer] = rinks.isEmpty
+                ? [filmLayer, puddleLayer]
+                : [filmLayer] + puddleShapes.enumerated().filter { rinks[$0.offset] == nil }.map(\.element)
+            for sublayer in going {
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = 1
                 fade.toValue = 0
@@ -914,15 +992,177 @@ final class RainEffect: EffectEngine {
             }
         }
         if let gone = iceGoneAt, water.time >= gone {
-            water.reset()
+            if rinks.isEmpty { water.reset() } else { water.reset(keepingPuddles: Set(rinks.keys)) }
             CALayer.withoutAnimation {
                 for shape in filmShapes.values { shape.container.removeFromSuperlayer() }
-                for shape in puddleShapes { shape.isHidden = true }
+                for (index, shape) in puddleShapes.enumerated() where rinks[index] == nil {
+                    shape.isHidden = true
+                    shape.removeAnimation(forKey: "thaw")
+                }
             }
             filmShapes.removeAll()
             removeBoats()
             shownPuddles = water.puddles.revision
             restoreWaterLayers()
+        }
+    }
+
+    // MARK: - Ice rinks
+
+    /// Every rink there is, as a stretch of the ground in scene coordinates.
+    var rinkStretches: [ClosedRange<CGFloat>] { rinks.values.map(\.stretch) }
+    /// Those that will carry a penguin.
+    var bearingRinks: [ClosedRange<CGFloat>] { rinks.values.filter(\.bears).map(\.stretch) }
+
+    private var groundLevel: CGFloat { water.surfaces.first { $0.owner == .ground }?.y ?? 0 }
+
+    /// The puddles have frozen: each one wide enough is a rink from now on.
+    private func makeRinks() {
+        guard rinks.isEmpty else { return }
+        for (index, hollow) in water.puddles.hollows.enumerated() where hollow.shownHalfWidth >= IceRink.leastHalfWidth {
+            rinks[index] = IceRink(center: hollow.center, halfWidth: hollow.shownHalfWidth)
+        }
+        rinkTime = water.time
+        guard !rinks.isEmpty else { return }
+        for index in rinks.keys { drawRink(index) }
+        onRinksChanged?()
+    }
+
+    private func removeRinks() {
+        guard !rinks.isEmpty || !rinkMarks.isEmpty else { return }
+        CALayer.withoutAnimation {
+            for marks in rinkMarks.values { marks.all.forEach { $0.removeFromSuperlayer() } }
+        }
+        rinkMarks.removeAll()
+        let hadAny = !rinks.isEmpty
+        rinks.removeAll()
+        if hadAny { onRinksChanged?() }
+    }
+
+    /// Lets the cold work on the rinks: thin ice thickens, and a hole freezes over.
+    private func advanceRinks() {
+        guard !rinks.isEmpty else { return }
+        let hollows = water.puddles.hollows
+        if rinks.contains(where: { $0.key >= hollows.count || abs(hollows[$0.key].center - $0.value.center) > 0.5 }) {
+            // The Dock has moved, and the ground is laid out afresh: so are the rinks.
+            removeRinks()
+            makeRinks()
+            return
+        }
+        let dt = Double(water.time - rinkTime)
+        rinkTime = water.time
+        guard dt > 0 else { return }
+        var carries = false
+        for (index, before) in rinks {
+            var rink = before
+            rink.advance(by: dt)
+            rinks[index] = rink
+            if rink.isThin != before.isThin || rink.isBroken != before.isBroken || rink.cracks != before.cracks {
+                drawRink(index)
+            }
+            if rink.bears != before.bears { carries = true }
+        }
+        if carries { onRinksChanged?() }
+    }
+
+    /// A snowball has come down at `point`, in scene coordinates. Thin ice under it cracks, and
+    /// cracked ice breaks.
+    @discardableResult
+    func strikeIce(at point: CGPoint, radius: CGFloat) -> IceRink.Strike {
+        // Only one that has come right down to the ground.
+        guard !rinks.isEmpty, point.y - radius <= groundLevel + 16 else { return .missed }
+        for (index, var rink) in rinks {
+            let strike = rink.strike(at: point.x, radius: radius)
+            guard strike != .missed else { continue }
+            let carried = rink.bears != rinks[index]?.bears
+            rinks[index] = rink
+            if strike != .held {
+                drawRink(index)
+                Narrator.say("rink at \(Int(rink.center)): \(strike == .cracked ? "cracked" : "broken through") at \(Int(point.x))")
+            }
+            if carried { onRinksChanged?() }
+            return strike
+        }
+        return .missed
+    }
+
+    /// Draws what has been done to a rink over the ice of its puddle.
+    private func drawRink(_ index: Int) {
+        guard let rink = rinks[index] else { return }
+        let height = min(max(rink.halfWidth * 0.2, 3), 13)
+        let oval = CGRect(x: rink.center - rink.halfWidth, y: groundLevel + 0.5, width: rink.halfWidth * 2, height: height)
+        let marks: RinkMarks
+        if let made = rinkMarks[index] {
+            marks = made
+        } else {
+            marks = RinkMarks()
+            marks.thin.fillColor = Artwork.color(0.20, 0.34, 0.58, 0.32)
+            marks.cracks.fillColor = nil
+            marks.cracks.strokeColor = Artwork.color(0.27, 0.42, 0.68, 0.95)
+            marks.cracks.lineWidth = 0.7
+            marks.cracks.lineJoin = .round
+            marks.hole.fillColor = Artwork.color(0.12, 0.21, 0.40, 0.94)
+            marks.hole.strokeColor = Artwork.color(0.93, 0.97, 1, 0.95)
+            marks.hole.lineWidth = 0.7
+            CALayer.withoutAnimation {
+                for (order, shape) in marks.all.enumerated() {
+                    shape.actions = CALayer.noImplicitAnimations
+                    shape.contentsScale = contentsScale
+                    // Over the ice, and under anything that stands or floats on it.
+                    shape.zPosition = 0.3 + CGFloat(order) * 0.1
+                    puddleLayer.addSublayer(shape)
+                }
+            }
+            rinkMarks[index] = marks
+        }
+        let half = CGSize(width: oval.width / 2, height: oval.height / 2)
+        let middle = CGPoint(x: oval.midX, y: oval.midY)
+        let cracks = CGMutablePath()
+        for offset in rink.cracks { Self.addCrack(to: cracks, at: offset, middle: middle, half: half, reach: 1) }
+        if let hole = rink.hole { Self.addCrack(to: cracks, at: hole, middle: middle, half: half, reach: 1.7) }
+        CALayer.withoutAnimation {
+            // Thin ice is dark: the water shows through it.
+            marks.thin.path = rink.isThin ? CGPath(ellipseIn: oval.insetBy(dx: 1.2, dy: 0.7), transform: nil) : nil
+            marks.cracks.path = cracks.isEmpty ? nil : cracks
+            marks.hole.path = rink.hole.map { hole in
+                let wide = IceRink.holeHalfWidth
+                return CGPath(ellipseIn: CGRect(
+                    x: middle.x + hole - wide, y: middle.y - half.height * 0.6,
+                    width: wide * 2, height: half.height * 1.2
+                ), transform: nil)
+            }
+        }
+    }
+
+    /// A crack: a few crooked lines out from where the ice was struck, the same every time for
+    /// the same place, and kept inside the oval the ice is drawn as.
+    private static func addCrack(to path: CGMutablePath, at offset: CGFloat, middle: CGPoint, half: CGSize, reach: CGFloat) {
+        var seed = UInt64(abs(Int(offset * 13)) + 7) &* 2_654_435_761
+        func next() -> CGFloat {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return CGFloat((seed >> 33) % 1000) / 1000
+        }
+        let origin = CGPoint(x: middle.x + offset, y: middle.y)
+        let rays = 6
+        for ray in 0..<rays {
+            let angle = (CGFloat(ray) + next() * 0.7) / CGFloat(rays) * 2 * .pi
+            let length = (7 + next() * 9) * reach
+            path.move(to: origin)
+            for step in 1...2 {
+                let bend = angle + (next() - 0.5) * 0.9
+                let far = length * CGFloat(step) / 2
+                var x = origin.x + cos(bend) * far
+                // Seen from a little above, like the puddle itself.
+                var y = origin.y + sin(bend) * far * 0.42
+                let across = (x - middle.x) / max(half.width, 1)
+                let up = (y - middle.y) / max(half.height, 1)
+                let out = (across * across + up * up).squareRoot()
+                if out > 0.9 {
+                    x = middle.x + (x - middle.x) * 0.9 / out
+                    y = middle.y + (y - middle.y) * 0.9 / out
+                }
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
         }
     }
 
@@ -960,8 +1200,9 @@ final class RainEffect: EffectEngine {
             let room = options.paperBoats ? PaperBoat.room(onWaterOfHalfWidth: half) : nil
             guard var boat = boats[index] else {
                 let isChosen = index == widest || Int(hollow.center) % 2 == 0
+                // Not onto water the ducks have taken.
                 if isChosen, let room, aftermath == nil, !looksFrozen, boats.count < Self.boatLimit,
-                   half >= PaperBoat.leastWater + 3 {
+                   half >= PaperBoat.leastWater + 3, ducks?.index != index {
                     boats[index] = launchBoat(on: hollow, room: room, ground: ground, at: now)
                 }
                 continue
@@ -1141,11 +1382,173 @@ final class RainEffect: EffectEngine {
     }
 
     private func removeBoats() {
+        removeDucks()
         guard !boats.isEmpty else { return }
         CALayer.withoutAnimation {
             for boat in boats.values { boat.carrier.removeFromSuperlayer() }
         }
         boats.removeAll()
+    }
+
+    // MARK: - Ducks
+
+    /// Brings the ducks in line with the water: a duck brings her brood to a puddle that has
+    /// grown wide enough, they keep to the water as it spreads and draws in, and they are off
+    /// when there is too little of it left, or it has frozen over.
+    private func syncDucks() {
+        guard ducks != nil || (options.ducks && aftermath == nil && !looksFrozen) else { return }
+        let hollows = water.puddles.hollows
+        let now = clock.now
+        let ground = water.surfaces.first { $0.owner == .ground }?.y ?? 0
+        guard var line = ducks else {
+            // The widest water that is wide enough: with no boat on it, if there is any such.
+            let wide = hollows.indices.filter { hollows[$0].shownHalfWidth >= DuckFamily.leastWater }
+            let free = wide.filter { boats[$0] == nil }
+            guard let index = (free.isEmpty ? wide : free)
+                .max(by: { hollows[$0].shownHalfWidth < hollows[$1].shownHalfWidth }),
+                  let room = DuckFamily.room(onWaterOfHalfWidth: hollows[index].shownHalfWidth) else { return }
+            ducks = bringDucks(to: hollows[index], index: index, room: room, ground: ground, at: now)
+            onSighting?(.ducks)
+            return
+        }
+        if let gone = line.goneAt {
+            if now >= gone { removeDucks() }
+            return
+        }
+        let hollow = line.index < hollows.count && abs(hollows[line.index].center - line.center) <= 0.5
+            ? hollows[line.index] : nil
+        guard options.ducks, !looksFrozen, let hollow,
+              let room = DuckFamily.room(onWaterOfHalfWidth: hollow.shownHalfWidth) else {
+            // Up and off, all together.
+            for carrier in line.carriers {
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 1
+                fade.toValue = 0
+                fade.duration = 0.9
+                fade.beginTime = now
+                fade.fillMode = .forwards
+                fade.isRemovedOnCompletion = false
+                carrier.add(fade, forKey: "leave")
+            }
+            line.goneAt = now + 0.9
+            ducks = line
+            return
+        }
+        let waterline = Self.waterline(of: hollow, ground: ground) + 1.2
+        if abs((line.carriers.first?.position.y ?? waterline) - waterline) > 0.2 {
+            CALayer.withoutAnimation {
+                for (number, carrier) in line.carriers.enumerated() {
+                    carrier.position.y = waterline - Self.nearness(ofDuck: number)
+                }
+            }
+        }
+        if abs(room - line.room) > 1.5 {
+            // The water has spread or drawn in: they carry on from the same share of the way round.
+            let share = (now - line.setOut) / (2 * DuckFamily.crossing(room: line.room))
+            line.room = room
+            line.setOut = now - DuckFamily.time(atShare: share, room: room)
+            paddle(line)
+        }
+        ducks = line
+    }
+
+    /// How much lower on the screen than the duck one of the line floats: she is number 0.
+    private static func nearness(ofDuck number: Int) -> CGFloat {
+        number == 0 ? 0 : (number % 2 == 0 ? 1.9 : 1.1)
+    }
+
+    private func bringDucks(
+        to hollow: GroundPuddles.Hollow, index: Int, room: CGFloat, ground: CGFloat, at now: CFTimeInterval
+    ) -> DuckLine {
+        let brood = DuckFamily.ducklings(onWaterOfHalfWidth: hollow.shownHalfWidth)
+        let waterline = Self.waterline(of: hollow, ground: ground) + 1.2
+        var carriers: [CALayer] = []
+        CALayer.withoutAnimation {
+            for number in 0...brood {
+                let isDuck = number == 0
+                let size = isDuck ? Artwork.duckSize : Artwork.ducklingSize
+                let carrier = CALayer()
+                let facer = CALayer()
+                let body = CALayer()
+                for sublayer in [carrier, facer, body] { sublayer.actions = CALayer.noImplicitAnimations }
+                body.contents = isDuck ? duckImage : ducklingImage
+                body.bounds = CGRect(origin: .zero, size: size)
+                // It bobs about the line the water comes up to.
+                body.anchorPoint = CGPoint(x: 0.5, y: (isDuck ? Artwork.duckWaterline : Artwork.ducklingWaterline) / size.height)
+                facer.addSublayer(body)
+                carrier.addSublayer(facer)
+                // The ducklings are a little nearer than she is, so that where the line doubles
+                // back on itself at the bank they pass in front of her.
+                carrier.position = CGPoint(x: hollow.center, y: waterline - Self.nearness(ofDuck: number))
+                carrier.zPosition = CGFloat(number) - 20
+                // Behind any boat that is on the same water.
+                boatLayer.insertSublayer(carrier, at: 0)
+                let appear = CABasicAnimation(keyPath: "opacity")
+                appear.fromValue = 0
+                appear.toValue = 1
+                appear.duration = 0.8
+                appear.beginTime = now
+                carrier.add(appear, forKey: "appear")
+                let slow = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20)
+                let bob = CABasicAnimation(keyPath: "transform.rotation.z")
+                bob.fromValue = -0.05
+                bob.toValue = 0.05
+                bob.duration = isDuck ? 1.1 : 0.7 + Double(number) * 0.06
+                bob.autoreverses = true
+                bob.repeatCount = .infinity
+                bob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                bob.preferredFrameRateRange = slow
+                body.add(bob, forKey: "bob")
+                carriers.append(carrier)
+            }
+        }
+        // They set out from somewhere along the way, not all from one bank.
+        let whole = 2 * DuckFamily.crossing(room: room)
+        let line = DuckLine(
+            index: index, center: hollow.center, room: room,
+            setOut: now - .random(in: 0..<whole), carriers: carriers
+        )
+        paddle(line)
+        return line
+    }
+
+    /// Hands the whole of their paddling over to be drawn: to one bank and back, for ever, each
+    /// duckling the same as the duck but a little behind her.
+    private func paddle(_ line: DuckLine) {
+        let leg = DuckFamily.crossing(room: line.room)
+        let whole = 2 * leg
+        let steps = 40
+        let slow = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        for (number, carrier) in line.carriers.enumerated() {
+            let gap = number == 0 ? 0 : DuckFamily.gap(ofDuckling: number - 1)
+            // One round trip from the left bank, and each of them starts it where it now is.
+            let move = CAKeyframeAnimation(keyPath: "position.x")
+            move.values = (0...steps).map { step in
+                line.center + DuckFamily.place(at: whole * Double(step) / Double(steps), room: line.room).x
+            }
+            move.duration = whole
+            move.repeatCount = .infinity
+            // Begun a round or two ago, so that none of them is still waiting to start.
+            move.beginTime = line.setOut + Double(gap / DuckFamily.speed) - 3 * whole
+            move.preferredFrameRateRange = slow
+            carrier.add(move, forKey: "paddle")
+            let turn = CAKeyframeAnimation(keyPath: "transform.scale.x")
+            turn.values = [1, -1]
+            turn.keyTimes = [0, 0.5, 1]
+            turn.calculationMode = .discrete
+            turn.duration = whole
+            turn.repeatCount = .infinity
+            turn.beginTime = move.beginTime
+            carrier.sublayers?.first?.add(turn, forKey: "turn")
+        }
+    }
+
+    private func removeDucks() {
+        guard let line = ducks else { return }
+        CALayer.withoutAnimation {
+            for carrier in line.carriers { carrier.removeFromSuperlayer() }
+        }
+        ducks = nil
     }
 
     // MARK: - Layers
