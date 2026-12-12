@@ -6,11 +6,11 @@
 #
 # Options:
 #   --identity NAME   The signing certificate, exactly as `security find-identity -v -p codesigning` prints it.
-#   --profile NAME    The notarytool keychain profile holding your Apple ID credentials (see README).
+#   --profile NAME    The notarytool keychain profile holding your Apple ID credentials (see docs/developing.md).
 #   --version X.Y.Z   Stamp this version into the app (default: the one in Support/Info.plist).
 #   --skip-notarize   Stop after signing. The app runs on your Mac; other Macs will still warn about it.
 #
-# What you need first is in the README under "Releasing".
+# What you need first is in docs/developing.md under "Releasing".
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
