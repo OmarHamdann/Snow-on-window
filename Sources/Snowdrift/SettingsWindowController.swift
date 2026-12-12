@@ -83,7 +83,7 @@ final class SettingsWindowController: NSObject {
         model.refresh()
         let wasVisible = window.isVisible
         let oldSize = window.contentLayoutRect.size
-        if !wasVisible { window.setContentSize(NSSize(width: SettingsView.width, height: 5200)) }
+        if !wasVisible { window.setContentSize(NSSize(width: SettingsView.width, height: 8000)) }
         defer { if !wasVisible { window.setContentSize(oldSize) } }
 
         guard let view = window.contentView else { return nil }

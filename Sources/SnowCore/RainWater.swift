@@ -346,6 +346,14 @@ public struct GroundPuddles: Equatable, Sendable {
 
     public var isEmpty: Bool { !hollows.contains { $0.fill >= 0.02 } }
 
+    /// Empties every hollow but those named.
+    public mutating func empty(allBut kept: Set<Int>) {
+        for index in hollows.indices where !kept.contains(index) && hollows[index].volume > 0 {
+            hollows[index].volume = 0
+            announce(index)
+        }
+    }
+
     public var totalVolume: CGFloat { hollows.reduce(0) { $0 + $1.volume } }
 
     /// Says so when a puddle is no longer the width it was last said to be. Water mostly comes
@@ -556,6 +564,15 @@ public struct RainWater {
         size = newSize
         puddles = GroundPuddles(width: newSize.width, seed: seed)
         if let ground = surfaces.first(where: { $0.owner == .ground }) { puddles.setExposed(ground.exposed) }
+    }
+
+    /// Takes away the water on the window tops and the Dock, and the puddles other than those
+    /// named, and leaves those puddles as they are.
+    public mutating func reset(keepingPuddles kept: Set<Int>) {
+        films.removeAll()
+        arrivals.removeAll()
+        drops.removeAll()
+        puddles.empty(allBut: kept)
     }
 
     /// Dries everything at once.

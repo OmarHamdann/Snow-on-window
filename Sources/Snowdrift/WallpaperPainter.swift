@@ -32,13 +32,16 @@ enum WallpaperPainter {
         )
         switch effect {
         case .snow: canvas.paintWinter()
+        case .sleet: canvas.paintSleet()
         case .rain: canvas.paintRain()
         case .hail: canvas.paintHail()
+        case .sandstorm: canvas.paintDesert()
         case .leaves: canvas.paintAutumn()
         case .sakura: canvas.paintSpring()
         case .fireflies: canvas.paintNight()
         case .meteors: canvas.paintStarlight()
         case .fog: canvas.paintFog()
+        case .cloudy: canvas.paintCloudy()
         case .aurora: canvas.paintAurora()
         case .clear: canvas.paintClear()
         }
@@ -58,13 +61,16 @@ enum WallpaperPainter {
     private static func seed(for effect: EffectKind) -> UInt64 {
         switch effect {
         case .snow: return 0x5107
+        case .sleet: return 0x51EE7
         case .rain: return 0x7A12
         case .hail: return 0x4A11
+        case .sandstorm: return 0x5A4D
         case .leaves: return 0xA07
         case .sakura: return 0x5A6
         case .fireflies: return 0xF1F
         case .meteors: return 0x57A2
         case .fog: return 0xF06
+        case .cloudy: return 0xC10D
         case .aurora: return 0xA0A
         case .clear: return 0xC1EA
         }
@@ -888,6 +894,119 @@ private struct Canvas {
             pine(x: place, ground: near.height(at: place) - 6 * unit, size: random(190, 280) * unit, Tint(0.16, 0.24, 0.25))
         }
         mist(at: 0.08, depth: 0.07, Tint(0.95, 0.96, 0.96), 0.5)
+    }
+
+    /// Cloud: big white heaps with grey undersides and blue between them, over downland with
+    /// the shadows of the clouds lying across its fields.
+    mutating func paintCloudy() {
+        sky([(0, Tint(0.84, 0.89, 0.94)), (0.38, Tint(0.74, 0.84, 0.94)), (0.7, Tint(0.52, 0.69, 0.90)), (1, Tint(0.34, 0.52, 0.82))])
+        // The sun is behind one of them, and lights its edges.
+        sunBehindHaze(0.30, 0.80, radius: 0.03)
+        glow(0.30, 0.80, radius: 0.24, Tint(1, 0.98, 0.90), 0.5, squash: 0.7)
+        // Far off they are small and lie flat along the horizon; overhead they are big and heaped.
+        for row in 0..<4 {
+            let y = 0.57 + CGFloat(row) * 0.11
+            let span = 0.15 + CGFloat(row) * 0.085
+            for _ in 0..<(6 - row) {
+                let x = random(-0.05, 1.05)
+                let level = y + random(-0.025, 0.025)
+                // The grey underside first, a little lower; then the white of it.
+                cloud(x, level - span * 0.06, span: span, Tint(0.50, 0.56, 0.67), 0.5)
+                cloud(x, level, span: span * 0.92, .white, 0.62)
+            }
+        }
+
+        hills(base: 0.45, rise: 0.10, top: Tint(0.50, 0.65, 0.78), bottom: Tint(0.64, 0.76, 0.85))
+        mist(at: 0.37, depth: 0.05, Tint(0.90, 0.94, 0.98), 0.3)
+        let downs = hills(base: 0.34, rise: 0.07, top: Tint(0.40, 0.61, 0.40), bottom: Tint(0.55, 0.72, 0.46))
+        let greens: [[Tint]] = [
+            [Tint(0.15, 0.36, 0.22), Tint(0.25, 0.49, 0.28), Tint(0.40, 0.62, 0.34)],
+            [Tint(0.18, 0.40, 0.20), Tint(0.31, 0.55, 0.26), Tint(0.50, 0.70, 0.36)],
+        ]
+        for index in 0..<30 {
+            let x = random(0, 1) * width
+            broadleaf(x: x, ground: downs.height(at: x) - 4 * unit, size: random(40, 74) * unit,
+                      trunk: Tint(0.26, 0.19, 0.14), tones: greens[index % greens.count])
+        }
+
+        let fields = hills(base: 0.22, rise: 0.05, top: Tint(0.62, 0.78, 0.38), bottom: Tint(0.45, 0.66, 0.32))
+        // The shadows of the clouds lie across the fields.
+        glow(0.30, 0.17, radius: 0.22, Tint(0.08, 0.20, 0.16), 0.34, squash: 0.26)
+        glow(0.72, 0.13, radius: 0.28, Tint(0.08, 0.20, 0.16), 0.3, squash: 0.22)
+        flecks(count: 240, below: fields, tints: [Tint(1, 0.90, 0.40), .white], size: 1.6...3.2, alpha: 0.7)
+        for (index, x) in ([0.07, 0.17, 0.87, 0.95] as [CGFloat]).enumerated() {
+            let place = (x + random(-0.012, 0.012)) * width
+            broadleaf(x: place, ground: fields.height(at: place) - 8 * unit, size: random(210, 290) * unit,
+                      trunk: Tint(0.26, 0.18, 0.12), tones: greens[index % greens.count])
+        }
+        let near = hills(base: 0.09, rise: 0.028, top: Tint(0.47, 0.70, 0.32), bottom: Tint(0.28, 0.50, 0.26), marks: 18)
+        flecks(count: 380, below: near, tints: [Tint(1, 0.88, 0.34), .white, Tint(0.90, 0.80, 0.96)], size: 2...4.4, alpha: 0.85)
+    }
+
+    /// Sleet: a low grey sky over fells that are white only at the top, dark woods with a
+    /// dusting on them, and wet fields with slush lying in the hollows.
+    mutating func paintSleet() {
+        sky([(0, Tint(0.74, 0.77, 0.80)), (0.4, Tint(0.70, 0.74, 0.78)), (0.72, Tint(0.52, 0.57, 0.64)), (1, Tint(0.36, 0.41, 0.50))], open: false)
+        // A paler patch where the cloud is thinner.
+        glow(0.58, 0.56, radius: 0.3, Tint(0.95, 0.95, 0.92), 0.4, squash: 0.5)
+        sunBehindHaze(0.58, 0.62, radius: 0.026)
+        for row in 0..<3 {
+            let y = 0.95 - CGFloat(row) * 0.1
+            for _ in 0..<5 {
+                cloud(random(-0.05, 1.05), y + random(-0.03, 0.03), span: random(0.34, 0.5),
+                      Tint(0.33, 0.37, 0.45).mixed(with: Tint(0.66, 0.70, 0.75), CGFloat(row) * 0.3), 0.5)
+            }
+        }
+
+        // The tops are up in the snow. Lower down it comes as rain as much as anything.
+        hills(base: 0.46, rise: 0.16, jagged: true, top: Tint(0.90, 0.93, 0.97), bottom: Tint(0.48, 0.54, 0.60))
+        mist(at: 0.38, depth: 0.07, Tint(0.84, 0.87, 0.90), 0.55)
+        let woods = hills(base: 0.34, rise: 0.06, top: Tint(0.38, 0.43, 0.43), bottom: Tint(0.50, 0.54, 0.52))
+        for _ in 0..<34 {
+            let x = random(0, 1) * width
+            pine(x: x, ground: woods.height(at: x) - 4 * unit, size: random(42, 80) * unit,
+                 Tint(0.17, 0.25, 0.27), snow: Tint(0.80, 0.84, 0.88))
+        }
+        mist(at: 0.27, depth: 0.05, Tint(0.80, 0.84, 0.87), 0.45)
+
+        // Wet fields, with what has not melted yet lying grey in the hollows.
+        let fields = hills(base: 0.21, rise: 0.05, top: Tint(0.47, 0.49, 0.41), bottom: Tint(0.35, 0.38, 0.33), marks: 16)
+        flecks(count: 460, below: fields, tints: [Tint(0.86, 0.90, 0.94), Tint(0.74, 0.80, 0.86)], size: 2...5, alpha: 0.6)
+        for x in [0.07, 0.15, 0.85, 0.93] as [CGFloat] {
+            let place = (x + random(-0.012, 0.012)) * width
+            pine(x: place, ground: fields.height(at: place) - 6 * unit, size: random(150, 235) * unit,
+                 Tint(0.12, 0.20, 0.22), snow: Tint(0.84, 0.88, 0.92))
+        }
+        let near = hills(base: 0.09, rise: 0.03, top: Tint(0.64, 0.68, 0.70), bottom: Tint(0.42, 0.46, 0.48), marks: 18)
+        flecks(count: 340, below: near, tints: [.white, Tint(0.84, 0.89, 0.94)], size: 3...6.5, alpha: 0.75)
+    }
+
+    /// A desert in a sandstorm: the sky gone the colour of the sand, the sun a pale brightness
+    /// behind the dust, and dunes one behind another, each paler than the one in front of it.
+    mutating func paintDesert() {
+        sky([(0, Tint(0.94, 0.82, 0.60)), (0.4, Tint(0.91, 0.76, 0.52)), (0.72, Tint(0.82, 0.64, 0.42)), (1, Tint(0.64, 0.48, 0.32))], open: false)
+        // By day the sun is no more than a brightness in the dust. At dawn and dusk it is down
+        // on the dunes, and at night the moon is out.
+        if !followsClock || part == .day {
+            glow(0.64, 0.70, radius: 0.36, Tint(1, 0.94, 0.76), 0.6, squash: 0.85)
+            glow(0.64, 0.70, radius: 0.07, Tint(1, 0.98, 0.88), 0.8)
+        }
+        sunBehindHaze(0.64, 0.70, radius: 0.03)
+
+        // The far dunes are hardly there for the dust between.
+        hills(base: 0.45, rise: 0.09, top: Tint(0.88, 0.73, 0.50), bottom: Tint(0.91, 0.78, 0.56), marks: 8)
+        mist(at: 0.39, depth: 0.09, Tint(0.95, 0.84, 0.62), 0.65)
+        hills(base: 0.34, rise: 0.10, top: Tint(0.86, 0.67, 0.41), bottom: Tint(0.78, 0.58, 0.35), marks: 12)
+        mist(at: 0.28, depth: 0.07, Tint(0.94, 0.81, 0.58), 0.5)
+
+        let middle = hills(base: 0.22, rise: 0.08, top: Tint(0.90, 0.70, 0.40), bottom: Tint(0.68, 0.48, 0.27), marks: 18)
+        flecks(count: 240, below: middle, tints: [Tint(0.97, 0.84, 0.58), Tint(0.60, 0.42, 0.24)], size: 2...5, alpha: 0.45)
+        mist(at: 0.15, depth: 0.06, Tint(0.95, 0.82, 0.58), 0.4)
+
+        let near = hills(base: 0.09, rise: 0.04, top: Tint(0.93, 0.75, 0.45), bottom: Tint(0.70, 0.50, 0.28), marks: 24)
+        flecks(count: 460, below: near, tints: [Tint(0.99, 0.87, 0.62), Tint(0.62, 0.44, 0.24)], size: 2...5.5, alpha: 0.6)
+        // Sand in the air, low over everything.
+        mist(at: 0.05, depth: 0.05, Tint(0.96, 0.84, 0.60), 0.35)
     }
 
     /// A clear day: a high blue sky with the sun in it, far blue hills, green woods, and

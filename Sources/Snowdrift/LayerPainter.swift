@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 /// Draws a tree of layers into a picture by hand, as it looks at this instant.
 ///
@@ -18,7 +19,12 @@ enum LayerPainter {
 
         context.saveGState()
         context.translateBy(x: shown.position.x, y: shown.position.y)
-        context.concatenate(shown.affineTransform())
+        // What it does in the plane of the screen. Not `affineTransform()`, which gives up on
+        // anything scaled as a whole, since that scales it in depth as well.
+        let turned = shown.transform
+        context.concatenate(CGAffineTransform(
+            a: turned.m11, b: turned.m12, c: turned.m21, d: turned.m22, tx: turned.m41, ty: turned.m42
+        ))
         context.translateBy(
             x: -shown.bounds.width * shown.anchorPoint.x - shown.bounds.minX,
             y: -shown.bounds.height * shown.anchorPoint.y - shown.bounds.minY
@@ -43,7 +49,22 @@ enum LayerPainter {
         }
         if let contents = shown.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID {
             // swiftlint:disable:next force_cast
-            context.draw(contents as! CGImage, in: shown.bounds)
+            let image = contents as! CGImage
+            let part = shown.contentsRect
+            if part == CGRect(x: 0, y: 0, width: 1, height: 1) || part.width <= 0 || part.height <= 0 {
+                context.draw(image, in: shown.bounds)
+            } else {
+                // Only part of the picture is shown, stretched over the layer. The rest of it
+                // lies beyond the edges of the layer, where it is not to be seen.
+                let whole = CGSize(width: shown.bounds.width / part.width, height: shown.bounds.height / part.height)
+                context.saveGState()
+                context.clip(to: shown.bounds)
+                context.draw(image, in: CGRect(
+                    x: shown.bounds.minX - part.minX * whole.width, y: shown.bounds.minY - part.minY * whole.height,
+                    width: whole.width, height: whole.height
+                ))
+                context.restoreGState()
+            }
         }
         if let shape = shown as? CAShapeLayer, let path = shape.path {
             if let fill = shape.fillColor {
@@ -51,8 +72,10 @@ enum LayerPainter {
                 context.setFillColor(fill)
                 context.fillPath()
             }
-            if let stroke = shape.strokeColor, shape.lineWidth > 0 {
-                context.addPath(path)
+            if let stroke = shape.strokeColor, shape.lineWidth > 0, shape.strokeEnd > shape.strokeStart {
+                // Only the part of the line between its two ends, if it is not all of it.
+                let whole = shape.strokeStart <= 0 && shape.strokeEnd >= 1
+                context.addPath(whole ? path : Path(path).trimmedPath(from: shape.strokeStart, to: shape.strokeEnd).cgPath)
                 context.setStrokeColor(stroke)
                 context.setLineWidth(shape.lineWidth)
                 context.setLineCap(shape.lineCap == .round ? .round : .butt)

@@ -14,11 +14,47 @@ final class SnowEffect: EffectEngine, WinterExtras {
     let layer = CALayer()
 
     private var simulation: SnowSimulation
+    /// Whether this is a sandstorm: the same engine with sand in it. Sand lies and slides as
+    /// snow does, but it is sand-coloured, flies nearly flat, lies rippled, and has no ice,
+    /// frost, snowballs or snowplough.
+    private let isSand: Bool
+    /// The air of a sandstorm. Nil for snow.
+    private let haze: SandHaze?
+    /// The picture of a grain of sand falling, for the lumps and streams of a sandstorm.
+    private let sandGrainImage: CGImage?
+    /// Which way the steep faces of the ripples on the sand look: the way the wind blows.
+    private var rippleLee: CGFloat = 1
+    /// The streams of sand running off the ends of edges.
+    private let streamLayer = CALayer()
+
+    private struct StreamKey: Hashable {
+        let owner: Surface.Owner
+        let isRight: Bool
+    }
+
+    /// A stream of sand as it is drawn: one dashed line whose dashes the system runs down
+    /// it, and a puff of dust where it lands.
+    private struct StreamShape {
+        let line: CAShapeLayer
+        let dust: CALayer
+        var mouth: CGPoint
+        var foot: CGPoint
+        var weight: CGFloat
+        var lands: Bool
+    }
+
+    private var streamShapes: [StreamKey: StreamShape] = [:]
+    private static let streamColour = CGColor(srgbRed: 0.93, green: 0.79, blue: 0.52, alpha: 0.95)
+    /// A dash of a stream and the gap after it, in points, and how fast they run down it.
+    private static let streamDashes: [CGFloat] = [13, 5]
+    private static let streamSpeed: CGFloat = 210
     private let pileLayer = CALayer()
     private let dotLayer = CALayer()
     /// Marks left by snowballs, and the snowplough, drawn in front of the falling snow.
     private let extrasLayer = CALayer()
     private let dotImage: CGImage?
+    /// A drop of rain among the snow, in sleet.
+    private let streakImage = Artwork.rainStreak()
     private let snowballImage = Artwork.snowball()
     private let splatImage = Artwork.splat()
     private let ploughImage = Artwork.snowplough()
@@ -33,8 +69,11 @@ final class SnowEffect: EffectEngine, WinterExtras {
     var ploughsAutomatically = true
     var options = EffectOptions() {
         didSet {
+            // A sandstorm is always sand, and snow never is, whatever the other is made of.
+            if isSand { options.snow = .sand } else if options.snow == .sand { options.snow = oldValue.snow }
             if options.gusts != oldValue.gusts { applyWind() }
-            simulation.configuration.icicles = options.ice
+            simulation.configuration.icicles = options.ice && !isSand
+            if options.snow != oldValue.snow { applyCondition(from: oldValue.snow) }
         }
     }
 
@@ -42,7 +81,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
     private let iceLayer = CALayer()
     private let frostLayer = CALayer()
     private let drips = Drips()
-    private let powderImage = Artwork.powder()
+    private let powderImage: CGImage?
 
     private struct IceShape {
         let container: CALayer
@@ -93,8 +132,15 @@ final class SnowEffect: EffectEngine, WinterExtras {
     var onSquall: ((CGFloat) -> Void)?
     /// Whether the squall that is blowing now has been reported.
     private var squallReported = false
-    /// Which slots currently hold a snowball, which is drawn with a different picture.
-    private var dotIsSnowball: [Bool]
+    /// What the layer in a slot is a picture of.
+    private enum DotLook {
+        case flake, snowball, rain
+        /// A grain of sand on the wind, and one falling.
+        case sandStreak, sandGrain
+    }
+
+    /// What each slot's layer currently shows: a snowball and a drop of rain have their own pictures.
+    private var dotLooks: [DotLook]
 
     /// The layer for each particle slot, created the first time the slot is used.
     private var dots: [CALayer?]
@@ -129,6 +175,15 @@ final class SnowEffect: EffectEngine, WinterExtras {
     private static let pileInterval: CGFloat = 0.5
     /// The dot's bright core is about half the width of its image.
     private static let dotScale: CGFloat = 1.9
+    /// How wide a drop of rain among the snow is drawn, in points.
+    private static let streakWidth: CGFloat = 2.1
+    /// How many times as long as it is thick a grain of sand on the wind is drawn, and how
+    /// big a falling one is drawn for its size.
+    private static let sandStreakLength: CGFloat = 6
+    private static let sandGrainScale: CGFloat = 1.15
+    /// How long settled snow takes to change colour when the snow becomes another kind of snow.
+    private static let tintTime: Double = 14
+    private static let tintKey = "tint"
     /// How finely paths are sampled, in seconds. Flakes drift gently; clumps curve quickly.
     private static let flakeSampling: CGFloat = 0.25
     private static let clumpSampling: CGFloat = 1.0 / 30.0
@@ -138,29 +193,41 @@ final class SnowEffect: EffectEngine, WinterExtras {
     /// Sideways speed a full wind setting gives the snow, in points per second.
     private static let fullWind: CGFloat = 90
 
-    init(size: CGSize) {
+    init(size: CGSize, sand: Bool = false) {
+        isSand = sand
         var configuration = SnowSimulation.Configuration()
+        if sand {
+            configuration.traits = SnowCondition.sand.traits
+            configuration.icicles = false
+        }
         // Testing aid: SNOWDRIFT_ACCUMULATION=5 makes piles build five times faster.
         if let boost = ProcessInfo.processInfo.environment["SNOWDRIFT_ACCUMULATION"].flatMap(Double.init), boost > 0 {
             configuration.flakeArea *= CGFloat(boost)
         }
         simulation = SnowSimulation(size: size, configuration: configuration)
         clock = LayerClock(layer: layer)
-        dotImage = Artwork.snowDot()
+        dotImage = sand ? Artwork.sandStreak() : Artwork.snowDot()
+        sandGrainImage = sand ? Artwork.sandGrain() : nil
+        powderImage = sand ? Artwork.dust() : Artwork.powder()
+        haze = sand ? SandHaze(size: size) : nil
+        if sand { options.snow = .sand }
         dots = Array(repeating: nil, count: simulation.particles.count)
         dotGenerations = Array(repeating: 0, count: simulation.particles.count)
         dotIsShowing = Array(repeating: false, count: simulation.particles.count)
-        dotIsSnowball = Array(repeating: false, count: simulation.particles.count)
+        dotLooks = Array(repeating: .flake, count: simulation.particles.count)
 
-        for sublayer in [layer, frostLayer, pileLayer, iceLayer, dotLayer, extrasLayer, drips.layer] {
+        for sublayer in [layer, frostLayer, pileLayer, iceLayer, streamLayer, dotLayer, extrasLayer, drips.layer] {
             sublayer.actions = CALayer.noImplicitAnimations
             sublayer.frame = CGRect(origin: .zero, size: size)
         }
+        // The air of a sandstorm is behind everything in it.
+        if let haze { layer.addSublayer(haze.layer) }
         // Frost is on the glass, behind everything. Piles and icicles next, so falling snow
         // passes in front of them.
         layer.addSublayer(frostLayer)
         layer.addSublayer(pileLayer)
         layer.addSublayer(iceLayer)
+        layer.addSublayer(streamLayer)
         layer.addSublayer(dotLayer)
         layer.addSublayer(extrasLayer)
         layer.addSublayer(drips.layer)
@@ -232,6 +299,16 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     func scatterSnow(ofBallWithRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool) {
+        breakBall(ofRadius: radius, at: point, velocity: velocity, onAnEdge: onAnEdge)
+        // A bigger ball leaves a bigger mark.
+        withoutAnimation { addSplat(at: point, size: min(max(radius * 3.6, 36), 110)) }
+    }
+
+    func crumbleSnow(ofBallWithRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool) {
+        breakBall(ofRadius: radius, at: point, velocity: velocity, onAnEdge: onAnEdge)
+    }
+
+    private func breakBall(ofRadius radius: CGFloat, at point: CGPoint, velocity: CGVector, onAnEdge: Bool) {
         // It breaks now, not at the last wake-up.
         catchUp()
         var chance = SystemRandomNumberGenerator()
@@ -239,13 +316,27 @@ final class SnowEffect: EffectEngine, WinterExtras {
         // Everything the ball was made of comes back out of it.
         simulation.scatter(area: SnowballBurst.snow(inBallOfRadius: radius), at: point, pieces: pieces, mark: false)
         sync()
-        // A bigger ball leaves a bigger mark.
-        withoutAnimation { addSplat(at: point, size: min(max(radius * 3.6, 36), 110)) }
     }
 
     func kickUpSnow(from owner: Surface.Owner, stretch: ClosedRange<CGFloat>, share: CGFloat, speed: CGFloat) {
         catchUp()
         guard simulation.kickUp(from: owner, stretch: stretch, share: share, speed: speed) > 0 else { return }
+        sync()
+    }
+
+    var heat: [HeatSource] = [] {
+        didSet {
+            guard heat != oldValue else { return }
+            simulation.heat = heat
+        }
+    }
+
+    func whirl(over owner: Surface.Owner, stretch: ClosedRange<CGFloat>, at point: CGPoint, toward direction: CGFloat) {
+        catchUp()
+        let lifted = simulation.kickUp(
+            from: owner, stretch: stretch, share: Whirlwind.share, speed: Whirlwind.fling, lean: direction
+        )
+        guard lifted > 0 else { return }
         sync()
     }
 
@@ -418,7 +509,10 @@ final class SnowEffect: EffectEngine, WinterExtras {
 
     var intensity: Double {
         get { Double(simulation.configuration.intensity) }
-        set { simulation.configuration.intensity = CGFloat(newValue) }
+        set {
+            simulation.configuration.intensity = CGFloat(newValue)
+            haze?.setDensity(newValue > 0 ? Sandstorm.haze(forIntensity: newValue) : 0)
+        }
     }
 
     var particleLimit: Int {
@@ -433,8 +527,14 @@ final class SnowEffect: EffectEngine, WinterExtras {
     /// Hands the simulation the steady wind and, if the wind is gusty, how hard its squalls blow:
     /// harder the windier it is, and enough to notice even when it is calm.
     private func applyWind() {
-        let squall = options.gusts ? Self.fullWind * CGFloat(0.55 + 0.6 * abs(wind)) : 0
-        simulation.setWind(CGFloat(wind) * Self.fullWind, squall: squall)
+        // A sandstorm blows whether the wind is set to or not.
+        let blow = isSand ? Sandstorm.wind(forSetting: wind) : wind
+        let squall = options.gusts ? Self.fullWind * CGFloat(0.55 + 0.6 * abs(blow)) : 0
+        simulation.setWind(CGFloat(blow) * Self.fullWind, squall: squall)
+        if isSand {
+            rippleLee = blow < 0 ? -1 : 1
+            haze?.setWind(blow)
+        }
         // Flakes already in the air were given a new course; hand the system their new paths.
         sync()
     }
@@ -473,10 +573,11 @@ final class SnowEffect: EffectEngine, WinterExtras {
     func resize(to size: CGSize) {
         simulation.resize(to: size)
         withoutAnimation {
-            for sublayer in [layer, frostLayer, pileLayer, iceLayer, dotLayer, extrasLayer, drips.layer] {
+            for sublayer in [layer, frostLayer, pileLayer, iceLayer, streamLayer, dotLayer, extrasLayer, drips.layer] {
                 sublayer.frame = CGRect(origin: .zero, size: size)
             }
         }
+        haze?.resize(to: size)
         rebuildFrost()
     }
 
@@ -486,9 +587,55 @@ final class SnowEffect: EffectEngine, WinterExtras {
         // to the present before it is told.
         catchUp()
         simulation.setSurfaces(surfaces, velocities: velocities)
+        // What was lying when the app was last open goes back on the edges as they come to be
+        // known: most at once, the Dock perhaps a moment later.
+        if let waiting, !surfaces.isEmpty {
+            // An edge that turns up late has missed what fell on all the others, and gets it now.
+            let restored = simulation.restore(waiting.kept, fallen: waiting.hasFallen ? waiting.fallen : 0)
+            if !waiting.hasFallen, waiting.fallen > 0 { simulation.addFall(depth: waiting.fallen) }
+            if !restored.isEmpty || !waiting.hasFallen {
+                Narrator.say("snow: put back on \(restored.count) edges, of \(waiting.kept.count) written down; \(Int(waiting.fallen)) points fell meanwhile")
+            }
+            // Each is put back the once: an edge shaken clean a moment later stays clean.
+            let left = waiting.kept.filter { !restored.contains($0.owner) }
+            self.waiting = left.isEmpty || simulation.time >= waiting.until
+                ? nil : (left, waiting.fallen, true, waiting.until)
+        }
         // Snow knocked off a pile should be seen falling at once, not at the next wake-up.
         sync()
     }
+
+    // MARK: - Keeping what lies
+
+    /// What was lying when the app was last open, until it has been put back.
+    private var waiting: (kept: [KeptPile], fallen: CGFloat, hasFallen: Bool, until: CGFloat)?
+
+    func keptPiles() -> [KeptPile] {
+        catchUp()
+        return simulation.keptPiles()
+    }
+
+    func restore(_ kept: [KeptPile], fallen: CGFloat) {
+        // The edges turn up over the first few seconds, and each gets its own back as it does.
+        waiting = (kept, fallen, false, simulation.time + 8)
+        guard !simulation.surfaces.isEmpty else { return }
+        catchUp()
+        let restored = simulation.restore(kept)
+        if fallen > 0 { simulation.addFall(depth: fallen) }
+        let left = kept.filter { !restored.contains($0.owner) }
+        waiting = left.isEmpty ? nil : (left, fallen, true, simulation.time + 8)
+        sync()
+        Narrator.say("snow: put back on \(restored.count) edges, of \(kept.count) written down; \(Int(fallen)) points fell meanwhile")
+    }
+
+    func addFall(depth: CGFloat) {
+        catchUp()
+        let added = simulation.addFall(depth: depth)
+        sync()
+        Narrator.say("snow: \(Int(depth)) points fell while nobody was looking, \(Int(added)) square points of it")
+    }
+
+    var deepestSnow: CGFloat { simulation.deepestSnow }
 
     func follow(_ owner: Surface.Owner, to origin: CGPoint?) {
         guard followed[owner] != origin else { return }
@@ -539,7 +686,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
             restartPaths()
             return
         }
-        if ploughsAutomatically, simulation.plough == nil,
+        if ploughsAutomatically, !isSand, simulation.plough == nil,
            simulation.time - lastPloughTime > Self.ploughRestTime,
            simulation.fullness(of: .dock) > Self.ploughWhenFullness {
             sendSnowplough()
@@ -548,6 +695,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
         advanceFrost()
         reportSquall()
         sync()
+        syncStreams()
         syncExtras()
     }
 
@@ -586,6 +734,11 @@ final class SnowEffect: EffectEngine, WinterExtras {
             buildings.removeAll()
             passing.forEach { $0.layer.removeFromSuperlayer() }
             passing.removeAll()
+            for shape in streamShapes.values {
+                shape.line.removeFromSuperlayer()
+                shape.dust.removeFromSuperlayer()
+            }
+            streamShapes.removeAll()
         }
         drips.reset()
         frostCover = 0
@@ -610,6 +763,9 @@ final class SnowEffect: EffectEngine, WinterExtras {
             + " icicles=\(Int(simulation.ice.totalLength)) frost=\(Int((frostCover * 100).rounded()))"
             + " drips=\(drips.count(at: clock.now))"
             + (aftermath == nil ? "" : " stopped" + (simulation.thawRate > 0 ? " melting" : ""))
+            + " snow=\(options.snow.rawValue)"
+            + (simulation.longestOverhang > 0 ? " overhang=\(Int(simulation.longestOverhang.rounded()))" : "")
+            + (simulation.driftStrength > 0 ? " drift=\(Int((simulation.driftStrength * 100).rounded()))" : "")
     }
 
     func debugTrigger(_ name: String) -> Bool {
@@ -622,6 +778,16 @@ final class SnowEffect: EffectEngine, WinterExtras {
         case "icicles", "icicles-half":
             catchUp()
             simulation.layDownIce(share: name == "icicles" ? 1 : 0.5)
+            sync()
+            return true
+        case "overhang-left", "overhang-right":
+            catchUp()
+            simulation.layOverhangs(side: name == "overhang-left" ? -1 : 1, reach: 12)
+            sync()
+            return simulation.longestOverhang > 0
+        case "laysnow":
+            catchUp()
+            simulation.layDown(depth: 14)
             sync()
             return true
         case "frost":
@@ -652,6 +818,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
                 + "showing=[\(showing)] area=\(Int(state.pile.totalArea)) visible=\(Int(state.visibleArea))"
                 + " full=\(Int((state.fullness * 100).rounded()))%"
                 + (state.isInMotion ? " moving" : "") + (state.isSliding ? " avalanche" : "")
+                + (state.isPouring(off: -1) ? " pouring-left" : "") + (state.isPouring(off: 1) ? " pouring-right" : "")
         }.sorted()
         let ice = simulation.ice.rows.map { owner, state -> String in
             let hanging = state.row.icicles.filter { $0.length >= 1 }.count
@@ -659,7 +826,10 @@ final class SnowEffect: EffectEngine, WinterExtras {
                 + String(format: "longest=%.1f", Double(state.row.longestNow))
                 + (state.isInMotion ? " moving" : "")
         }.sorted()
-        return piles + ice
+        let sand = haze.map {
+            ["sand: grains=\(simulation.flakeCount) in-air=\(simulation.liveCount) streams=\(streamShapes.count) \($0.debugSummary)"]
+        } ?? []
+        return sand + piles + ice
     }
 
     func debugWatch(_ owner: Surface.Owner) -> String? {
@@ -688,6 +858,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
     /// Draws each layer where the system is currently showing it. Asking Core Animation to render the
     /// whole tree in software takes seconds and blocks the app, so this draws the same things directly.
     func debugDraw(in context: CGContext) {
+        haze?.debugDraw(in: context)
         drawFrost(in: context)
         for shape in pileShapes.values {
             let origin = shape.container.position
@@ -708,10 +879,39 @@ final class SnowEffect: EffectEngine, WinterExtras {
             Self.drawIce(path, in: context)
             context.restoreGState()
         }
+        for shape in streamShapes.values {
+            context.saveGState()
+            context.setStrokeColor(Self.streamColour)
+            context.setLineWidth(shape.line.lineWidth)
+            context.setLineDash(phase: 0, lengths: Self.streamDashes)
+            context.move(to: shape.mouth)
+            context.addLine(to: shape.foot)
+            context.strokePath()
+            context.restoreGState()
+            if shape.lands, let powderImage {
+                let size = shape.dust.bounds.size
+                context.setAlpha(0.7)
+                context.draw(powderImage, in: CGRect(
+                    x: shape.foot.x - size.width / 2, y: shape.foot.y - size.height * 0.3, width: size.width, height: size.height
+                ))
+                context.setAlpha(1)
+            }
+        }
 
         for slot in dots.indices where dotIsShowing[slot] {
-            guard let dot = dots[slot], let image = dotIsSnowball[slot] ? snowballImage : dotImage else { continue }
+            guard let dot = dots[slot], let image = image(for: dotLooks[slot]) else { continue }
             let shown = dot.presentation() ?? dot
+            if dotLooks[slot] == .rain || dotLooks[slot] == .sandStreak {
+                // A streak, leaning the way it falls.
+                let size = shown.bounds.size
+                context.saveGState()
+                context.setAlpha(CGFloat(shown.opacity))
+                context.translateBy(x: shown.position.x, y: shown.position.y)
+                context.concatenate(shown.affineTransform())
+                context.draw(image, in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
+                context.restoreGState()
+                continue
+            }
             let side = shown.bounds.width * abs(shown.affineTransform().a)
             context.setAlpha(CGFloat(shown.opacity))
             context.draw(image, in: CGRect(
@@ -836,14 +1036,42 @@ final class SnowEffect: EffectEngine, WinterExtras {
             dots[slot] = dot
         }
 
-        // A snowball has its own picture, drawn at its true size; flakes use the soft dot.
+        // A snowball has its own picture, drawn at its true size; flakes use the soft dot, and a
+        // drop of rain among them is a streak.
         let isSnowball = particle.kind == .snowball
-        if isSnowball != dotIsSnowball[slot] || dot.contents == nil {
-            dot.contents = isSnowball ? snowballImage : dotImage
-            dotIsSnowball[slot] = isSnowball
+        let look: DotLook
+        if isSand {
+            look = particle.kind == .flake ? .sandStreak : .sandGrain
+        } else {
+            look = isSnowball ? .snowball : (particle.isRain ? .rain : .flake)
         }
-        let side = particle.diameter * (isSnowball ? 1 : Self.dotScale)
-        dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        let changed = look != dotLooks[slot]
+        if changed || dot.contents == nil {
+            dot.contents = image(for: look)
+            dotLooks[slot] = look
+        }
+        if look == .rain {
+            // As long as the drop, and leaning the way the wind has it falling.
+            dot.bounds = CGRect(x: 0, y: 0, width: Self.streakWidth, height: particle.diameter)
+            let sideways = particle.windFactor * simulation.windSpeedNow
+            dot.setAffineTransform(CGAffineTransform(rotationAngle: atan2(sideways, max(particle.fallSpeed, 1))))
+        } else if look == .sandStreak {
+            // A streak several times as long as the grain is thick, lying along its way.
+            dot.bounds = CGRect(
+                x: 0, y: 0, width: particle.diameter * Self.sandStreakLength, height: max(particle.diameter * 0.9, 1.2)
+            )
+            let sideways = particle.windFactor * simulation.windSpeedNow
+            dot.setAffineTransform(CGAffineTransform(rotationAngle: atan2(-particle.fallSpeed, sideways)))
+        } else if look == .sandGrain {
+            let side = particle.diameter * Self.sandGrainScale
+            dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+            if changed { dot.setAffineTransform(.identity) }
+        } else {
+            let side = particle.diameter * (isSnowball ? 1 : Self.dotScale)
+            dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+            // The layer may last have been a drop of rain, which leans.
+            if changed { dot.setAffineTransform(.identity) }
+        }
         dot.opacity = Float(particle.opacity)
         dot.isHidden = false
         dotGenerations[slot] = particle.generation
@@ -861,6 +1089,152 @@ final class SnowEffect: EffectEngine, WinterExtras {
             shrink.preferredFrameRateRange = frameRateRange
             dot.add(shrink, forKey: Self.shrinkKey)
         }
+    }
+
+    // MARK: - Streams of sand
+
+    /// Keeps a line on the screen for each stream of sand that is running. A line is only
+    /// touched when its stream starts, stops, or moves: the dashes run down it by themselves.
+    private func syncStreams() {
+        let running = simulation.sandStreams
+        guard !running.isEmpty || !streamShapes.isEmpty else { return }
+        var seen: Set<StreamKey> = []
+        withoutAnimation {
+            for stream in running {
+                let key = StreamKey(owner: stream.owner, isRight: stream.side > 0)
+                seen.insert(key)
+                var mouth = stream.mouth
+                // While its window is being moved, the edge is where the window is in this frame.
+                if let origin = followed[stream.owner], let state = simulation.piles[stream.owner] {
+                    mouth.x += origin.x - state.surface.originX
+                    mouth.y += origin.y - state.surface.y
+                }
+                let foot = CGPoint(x: mouth.x, y: min(stream.foot.y, mouth.y))
+                guard var shape = streamShapes[key] else {
+                    streamShapes[key] = startStream(from: mouth, to: foot, weight: stream.weight, lands: stream.lands)
+                    continue
+                }
+                let moved = abs(shape.mouth.x - mouth.x) > 0.4 || abs(shape.mouth.y - mouth.y) > 0.4
+                    || abs(shape.foot.y - foot.y) > 0.75 || shape.lands != stream.lands
+                guard moved || abs(shape.weight - stream.weight) > 0.15 else { continue }
+                shape.mouth = mouth
+                shape.foot = foot
+                shape.weight = stream.weight
+                shape.lands = stream.lands
+                lay(shape)
+                streamShapes[key] = shape
+            }
+            for (key, shape) in streamShapes where !seen.contains(key) {
+                endStream(shape)
+                streamShapes[key] = nil
+            }
+        }
+    }
+
+    private func lay(_ shape: StreamShape) {
+        let path = CGMutablePath()
+        path.move(to: shape.mouth)
+        path.addLine(to: shape.foot)
+        shape.line.path = path
+        shape.line.lineWidth = 1.2 + 1.3 * shape.weight
+        shape.dust.position = shape.foot
+        shape.dust.isHidden = !shape.lands
+    }
+
+    /// How long sand takes to fall the length of a stream.
+    private func fallTime(_ shape: StreamShape) -> Double {
+        Double((2 * max(shape.mouth.y - shape.foot.y, 1) / max(simulation.configuration.gravity, 1)).squareRoot())
+    }
+
+    private func startStream(from mouth: CGPoint, to foot: CGPoint, weight: CGFloat, lands: Bool) -> StreamShape {
+        let line = CAShapeLayer()
+        line.actions = CALayer.noImplicitAnimations
+        line.fillColor = nil
+        line.strokeColor = Self.streamColour
+        line.lineDashPattern = Self.streamDashes.map { NSNumber(value: Double($0)) }
+        line.contentsScale = contentsScale
+        streamLayer.addSublayer(line)
+
+        let dust = CALayer()
+        dust.actions = CALayer.noImplicitAnimations
+        dust.contents = powderImage
+        dust.bounds = CGRect(x: 0, y: 0, width: 15, height: 11)
+        dust.anchorPoint = CGPoint(x: 0.5, y: 0.3)
+        dust.opacity = 0.5
+        streamLayer.addSublayer(dust)
+
+        let shape = StreamShape(line: line, dust: dust, mouth: mouth, foot: foot, weight: weight, lands: lands)
+        lay(shape)
+
+        let begin = clock.layerTime(for: simulation.time)
+        let period = Self.streamDashes.reduce(0, +)
+        let flow = CABasicAnimation(keyPath: "lineDashPhase")
+        flow.fromValue = 0
+        flow.toValue = -period
+        flow.duration = Double(period / Self.streamSpeed)
+        flow.repeatCount = .infinity
+        flow.beginTime = begin
+        flow.preferredFrameRateRange = frameRateRange
+        line.add(flow, forKey: "flow")
+
+        // It comes down from the edge: the line reaches its foot in the time sand takes to fall there.
+        let fall = fallTime(shape)
+        let grow = CABasicAnimation(keyPath: "strokeEnd")
+        grow.fromValue = 0
+        grow.toValue = 1
+        grow.duration = fall
+        grow.beginTime = begin
+        grow.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        grow.preferredFrameRateRange = frameRateRange
+        line.add(grow, forKey: "grow")
+
+        // No dust until the first of it lands, and then it puffs for as long as the stream runs.
+        let wait = CABasicAnimation(keyPath: "opacity")
+        wait.fromValue = 0
+        wait.toValue = 0
+        wait.duration = fall
+        wait.beginTime = begin
+        dust.add(wait, forKey: "wait")
+        let puff = CAKeyframeAnimation(keyPath: "opacity")
+        puff.values = [0.45, 0.9, 0.45]
+        puff.duration = 0.6
+        puff.repeatCount = .infinity
+        puff.beginTime = begin + fall
+        puff.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 20)
+        dust.add(puff, forKey: "puff")
+        return shape
+    }
+
+    /// The stream has run out: the last of it falls away from the edge, and the dust settles.
+    private func endStream(_ shape: StreamShape) {
+        let fall = fallTime(shape)
+        let begin = clock.layerTime(for: simulation.time)
+        let drop = CABasicAnimation(keyPath: "strokeStart")
+        drop.fromValue = 0
+        drop.toValue = 1
+        drop.duration = fall
+        drop.beginTime = begin
+        drop.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        drop.fillMode = .forwards
+        drop.isRemovedOnCompletion = false
+        drop.preferredFrameRateRange = frameRateRange
+        shape.line.strokeStart = 1
+        shape.line.add(drop, forKey: "drop")
+
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.6
+        fade.toValue = 0
+        fade.duration = fall + 0.3
+        fade.beginTime = begin
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        shape.dust.removeAllAnimations()
+        shape.dust.opacity = 0
+        shape.dust.add(fade, forKey: "fade")
+
+        let gone = simulation.time + CGFloat(fall) + 0.35
+        passing.append((layer: shape.line, gone: gone))
+        passing.append((layer: shape.dust, gone: gone))
     }
 
     // MARK: - Snowballs and the snowplough
@@ -1003,6 +1377,15 @@ final class SnowEffect: EffectEngine, WinterExtras {
         // Once the path is finished the layer rests at its end, which is off the screen.
         dot.position = path[path.count - 1]
         dot.add(animation, forKey: Self.pathKey)
+    }
+
+    private func image(for look: DotLook) -> CGImage? {
+        switch look {
+        case .flake, .sandStreak: return dotImage
+        case .snowball: return snowballImage
+        case .rain: return streakImage
+        case .sandGrain: return sandGrainImage
+        }
     }
 
     private func restartPaths() {
@@ -1261,17 +1644,20 @@ final class SnowEffect: EffectEngine, WinterExtras {
         guard options.ice else { return 0 }
         if let aftermath { return aftermath == .keeps ? frostCover : 0 }
         if simulation.isThawing { return 0 }
+        // Sleet is too mild for frost.
+        if options.snow == .slush { return 0 }
         // By how heavy a fall was asked for, not by how much of it is drawn while saving power.
         return Frost.cover(forIntensity: options.strength)
     }
 
     /// Frost creeps: it is looked at twice a second, and that is plenty.
     private func advanceFrost() {
+        guard !isSand else { return }
         let elapsed = simulation.time - frostSeenAt
         guard elapsed >= 0.5 else { return }
         frostSeenAt = simulation.time
         let before = frostCover
-        let thawing = simulation.isThawing || simulation.thawRate > 0 || !options.ice
+        let thawing = simulation.isThawing || simulation.thawRate > 0 || !options.ice || options.snow == .slush
         // Switched off in the settings, it is gone in three seconds, not left to thaw for twelve.
         let hurry: CGFloat = options.ice ? 1 : 4
         frostCover = Frost.advance(frostCover, towards: frostTarget, by: min(elapsed, 2) * hurry, thawing: thawing)
@@ -1407,10 +1793,13 @@ final class SnowEffect: EffectEngine, WinterExtras {
     // MARK: - When the weather changes
 
     func windDown(under kind: EffectKind) {
-        guard kind != .snow else { return }
+        // Snow and sleet are one fall: neither is the end of the other.
+        guard !Handover.isSameFall(isSand ? .sandstorm : .snow, kind) else { return }
         catchUp()
-        let fate = Handover.snow(under: kind)
+        let fate = isSand ? Handover.sand(under: kind) : Handover.snow(under: kind)
         aftermath = fate
+        // The air clears long before the sand that is lying has gone.
+        haze?.clear(over: 8)
         // No more falls. What is in the air comes down and settles like any other.
         simulation.configuration.intensity = 0
         if let seconds = fate.lifetime, seconds > 0 {
@@ -1428,6 +1817,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
     func revive() {
         guard aftermath != nil else { return }
         aftermath = nil
+        haze?.revive()
         simulation.thawRate = 0
         simulation.iceMeltRate = 0
     }
@@ -1436,6 +1826,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
         guard let aftermath, aftermath != .keeps else { return false }
         return simulation.liveCount == 0 && simulation.totalPileArea < 1 && simulation.ice.isBare
             && frostCover <= 0 && buildings.isEmpty && passing.isEmpty && splats.isEmpty && ploughLayer == nil
+            && streamShapes.isEmpty
             && drips.count(at: clock.now) == 0
     }
 
@@ -1480,7 +1871,7 @@ final class SnowEffect: EffectEngine, WinterExtras {
             let disturbed = shape.disturbance != state.disturbance
             let due = simulation.time - shape.lastBuild >= Self.pileInterval
             if disturbed || (shape.revision != state.revision && due) {
-                let outline = Self.outline(of: state.pile, on: state.surface)
+                let outline = Self.outline(of: state, ripplesFacing: isSand ? rippleLee : nil)
                 shape.snow.path = outline
                 shape.rim.path = outline
                 shape.revision = state.revision
@@ -1494,22 +1885,82 @@ final class SnowEffect: EffectEngine, WinterExtras {
     /// How far the rim peeks out above the snow, in points.
     private static let rimLift: CGFloat = 1.25
 
+    /// The colours settled snow is drawn in: the snow itself, and the cool rim peeking out above
+    /// it. Powder is the whitest; wet snow is a shade greyer and more solid; slush is grey and
+    /// watery, and what is under it shows through.
+    private static func pileColours(for condition: SnowCondition) -> (snow: CGColor, rim: CGColor) {
+        switch condition {
+        case .powder:
+            return (
+                CGColor(srgbRed: 0.992, green: 0.996, blue: 1, alpha: 0.95),
+                CGColor(srgbRed: 0.75, green: 0.83, blue: 0.94, alpha: 0.86)
+            )
+        case .ordinary:
+            return (
+                CGColor(srgbRed: 0.985, green: 0.99, blue: 1, alpha: 0.97),
+                CGColor(srgbRed: 0.72, green: 0.8, blue: 0.92, alpha: 0.9)
+            )
+        case .wet:
+            return (
+                CGColor(srgbRed: 0.945, green: 0.962, blue: 0.985, alpha: 0.985),
+                CGColor(srgbRed: 0.63, green: 0.72, blue: 0.87, alpha: 0.94)
+            )
+        case .slush:
+            return (
+                CGColor(srgbRed: 0.80, green: 0.86, blue: 0.93, alpha: 0.8),
+                CGColor(srgbRed: 0.52, green: 0.62, blue: 0.77, alpha: 0.78)
+            )
+        case .sand:
+            // Sand, with its crest picked out darker so that it reads against a pale window.
+            return (
+                CGColor(srgbRed: 0.92, green: 0.78, blue: 0.52, alpha: 0.985),
+                CGColor(srgbRed: 0.70, green: 0.53, blue: 0.30, alpha: 0.95)
+            )
+        }
+    }
+
+    /// The snow has become another kind of snow. What is in the air comes down as it was; what
+    /// falls from now on, and what lies, behaves as the new kind does, and what lies slowly
+    /// takes on its colour.
+    private func applyCondition(from old: SnowCondition) {
+        catchUp()
+        simulation.configuration.traits = options.snow.traits
+        let colours = Self.pileColours(for: options.snow)
+        let before = Self.pileColours(for: old)
+        let begin = clock.layerTime(for: simulation.time)
+        for shape in pileShapes.values {
+            for (layer, colour, was) in [(shape.snow, colours.snow, before.snow), (shape.rim, colours.rim, before.rim)] {
+                let fade = CABasicAnimation(keyPath: "fillColor")
+                fade.fromValue = layer.presentation()?.fillColor ?? was
+                fade.toValue = colour
+                fade.duration = Self.tintTime
+                fade.beginTime = begin
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                fade.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 10)
+                layer.fillColor = colour
+                layer.add(fade, forKey: Self.tintKey)
+            }
+        }
+        sync()
+    }
+
     /// A pile is two filled shapes sharing one outline: white snow, and a cool rim peeking out above it.
     /// The rim keeps the snow readable where it sits against a white window.
     private func makePileShape() -> PileShape {
-        func filledShape(_ color: NSColor) -> CAShapeLayer {
+        func filledShape(_ color: CGColor) -> CAShapeLayer {
             let shape = CAShapeLayer()
             shape.actions = CALayer.noImplicitAnimations
-            shape.fillColor = color.cgColor
+            shape.fillColor = color
             shape.strokeColor = nil
             shape.lineWidth = 0
             shape.contentsScale = contentsScale
             return shape
         }
 
-        let rim = filledShape(NSColor(srgbRed: 0.72, green: 0.8, blue: 0.92, alpha: 0.9))
+        let colours = Self.pileColours(for: options.snow)
+        let rim = filledShape(colours.rim)
         rim.position = CGPoint(x: 0, y: Self.rimLift)
-        let snow = filledShape(NSColor(srgbRed: 0.985, green: 0.99, blue: 1, alpha: 0.97))
+        let snow = filledShape(colours.snow)
 
         let container = CALayer()
         container.actions = CALayer.noImplicitAnimations
@@ -1520,39 +1971,88 @@ final class SnowEffect: EffectEngine, WinterExtras {
     }
 
     /// Smooth outline of the visible parts of a pile, relative to the pile's column 0 on the edge.
-    private static func outline(of pile: SnowPile, on surface: Surface) -> CGPath? {
+    /// Where the wind has built an overhang out beyond an end of the edge, the snow at that end
+    /// carries on into it: a lip standing out over nothing, hollow underneath.
+    ///
+    /// - Parameter ripplesFacing: For sand, which way the wind blows: +1 to the right, -1 to
+    ///   the left. The top is then rippled as the wind leaves sand. Nil for snow, which lies smooth.
+    private static func outline(of state: SnowSimulation.PileState, ripplesFacing lee: CGFloat? = nil) -> CGPath? {
+        let pile = state.pile
+        let surface = state.surface
+        let ledge = state.ledgeColumns
         let path = CGMutablePath()
         let width = pile.configuration.columnWidth
         let heights = pile.heights
         let threshold: CGFloat = 0.4
         let base: CGFloat = -1 // Tuck slightly under the edge so no gap shows.
 
-        // Averaging with the neighbours rounds off the bump each landed flake leaves.
-        func smoothedHeight(_ index: Int) -> CGFloat {
-            let left = index > 0 ? heights[index - 1] : 0
-            let right = index + 1 < heights.count ? heights[index + 1] : 0
-            return (left + 2 * heights[index] + right) / 4
-        }
-
         func addRun(_ run: Range<Int>) {
             let left = CGFloat(run.lowerBound) * width
             let right = CGFloat(run.upperBound) * width
+            // An overhang hangs from the snow at the very end of the edge, and from nowhere else.
+            let leftReach = run.lowerBound == ledge.lowerBound ? state.overhang.left : 0
+            let rightReach = run.upperBound == ledge.upperBound ? state.overhang.right : 0
+
+            // Averaging with the neighbours rounds off the bump each landed flake leaves. Beyond
+            // an end with an overhang the snow carries on at the height it has there, so the top
+            // does not dip towards that end as it does towards a bare one.
+            func top(_ index: Int) -> CGFloat {
+                var before = index > 0 ? heights[index - 1] : 0
+                var after = index + 1 < heights.count ? heights[index + 1] : 0
+                if index == run.lowerBound, leftReach > 0.5 { before = heights[index] }
+                if index == run.upperBound - 1, rightReach > 0.5 { after = heights[index] }
+                let smooth = (before + 2 * heights[index] + after) / 4
+                guard let lee else { return smooth }
+                return max(smooth + Dunes.ripple(at: (CGFloat(index) + 0.5) * width, depth: smooth, lee: lee), 0)
+            }
+            // The lip of an overhang: the top of the snow carries on out over nothing and droops
+            // to a tip, and underneath it is hollow, back to the face the snow ends in.
+            func lip(from edge: CGFloat, side: CGFloat, reach: CGFloat, root: CGFloat) -> (tip: CGPoint, over: CGPoint, foot: CGPoint, under: CGPoint) {
+                let thickness = Cornice.thickness(reach: reach, root: root)
+                let droop = min(reach * 0.3, thickness * 0.45)
+                return (
+                    CGPoint(x: edge + side * reach, y: root - droop),
+                    CGPoint(x: edge + side * reach * 0.6, y: root + droop * 0.15),
+                    CGPoint(x: edge, y: root - thickness),
+                    // Scooped out underneath: up the face first, and only then out to the tip.
+                    CGPoint(x: edge + side * reach * 0.2, y: root - thickness * 0.4)
+                )
+            }
 
             path.move(to: CGPoint(x: left, y: base))
-            path.addLine(to: CGPoint(x: left, y: 0))
             var previous = CGPoint(x: left, y: 0)
+            if leftReach > 0.5 {
+                // Up the face, out underneath to the tip, and back over the top.
+                let root = top(run.lowerBound)
+                let shape = lip(from: left, side: -1, reach: leftReach, root: root)
+                path.addLine(to: shape.foot)
+                path.addQuadCurve(to: shape.tip, control: shape.under)
+                path.addQuadCurve(to: CGPoint(x: left, y: root), control: shape.over)
+                previous = CGPoint(x: left, y: root)
+            } else {
+                path.addLine(to: previous)
+            }
             for index in run {
-                let point = CGPoint(x: (CGFloat(index) + 0.5) * width, y: smoothedHeight(index))
+                let point = CGPoint(x: (CGFloat(index) + 0.5) * width, y: top(index))
                 path.addQuadCurve(
                     to: CGPoint(x: (previous.x + point.x) / 2, y: (previous.y + point.y) / 2),
                     control: previous
                 )
                 previous = point
             }
-            let end = CGPoint(x: right, y: 0)
-            path.addQuadCurve(to: CGPoint(x: (previous.x + end.x) / 2, y: previous.y / 2), control: previous)
-            path.addLine(to: end)
-            path.addLine(to: CGPoint(x: right, y: base))
+            if rightReach > 0.5 {
+                let root = top(run.upperBound - 1)
+                let shape = lip(from: right, side: 1, reach: rightReach, root: root)
+                path.addLine(to: CGPoint(x: right, y: root))
+                path.addQuadCurve(to: shape.tip, control: shape.over)
+                path.addQuadCurve(to: shape.foot, control: shape.under)
+                path.addLine(to: CGPoint(x: right, y: base))
+            } else {
+                let end = CGPoint(x: right, y: 0)
+                path.addQuadCurve(to: CGPoint(x: (previous.x + end.x) / 2, y: previous.y / 2), control: previous)
+                path.addLine(to: end)
+                path.addLine(to: CGPoint(x: right, y: base))
+            }
             path.closeSubpath()
         }
 

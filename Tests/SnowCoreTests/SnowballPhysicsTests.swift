@@ -611,7 +611,8 @@ struct ShortcutTests {
     @Test func theKeyCodesAreThoseOfTheLettersShown() {
         // Where each letter sits on an ANSI keyboard, which is what macOS registers a shortcut by.
         let codes: [Character: UInt32] = [
-            "A": 0, "S": 1, "G": 5, "C": 8, "B": 11, "W": 13, "R": 15, "P": 35, "L": 37, "K": 40, "N": 45,
+            "A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "C": 8, "V": 9, "B": 11, "W": 13, "E": 14, "R": 15,
+            "T": 17, "O": 31, "U": 32, "P": 35, "L": 37, "K": 40, "N": 45, "M": 46,
         ]
         for action in ShortcutAction.allCases {
             #expect(codes[action.key] == action.keyCode, "\(action)")
@@ -639,16 +640,37 @@ struct ShortcutTests {
         // Something flies past in most kinds of weather, not only in the snow.
         #expect(!ShortcutAction.sendFlyBy.needsSnow)
         #expect(!ShortcutAction.postcard.needsSnow)
-        let whateverTheWeather: Set<ShortcutAction> = [.toggleWeather, .nextScene, .sendFlyBy, .postcard]
+        // There is glass to breathe on whatever the weather.
+        #expect(!ShortcutAction.breatheOnGlass.needsSnow)
+        // And birds to scatter crumbs for in most of it.
+        #expect(!ShortcutAction.scatterCrumbs.needsSnow)
+        // A whirlwind, a paper plane, soap bubbles, dandelion seeds, the campfire and the warm
+        // lamp are for any weather too.
+        #expect(!ShortcutAction.sendWhirlwind.needsSnow)
+        #expect(!ShortcutAction.throwPaperPlane.needsSnow)
+        #expect(!ShortcutAction.lightCampfire.needsSnow)
+        // Building takes snowballs, and snowballs take snow.
+        #expect(ShortcutAction.buildWithSnowballs.needsSnow)
+        let whateverTheWeather: Set<ShortcutAction> = [
+            .toggleWeather, .nextScene, .sendFlyBy, .postcard, .breatheOnGlass, .scatterCrumbs,
+            .sendWhirlwind, .throwPaperPlane, .blowBubbles, .blowDandelion, .lightCampfire, .warmLamp,
+        ]
         for action in ShortcutAction.allCases where !whateverTheWeather.contains(action) {
             #expect(action.needsSnow, "\(action)")
         }
     }
 
-    @Test func theWeatherShortcutsComeFirstInTheList() {
-        // The note under the list in Settings says "all but the first four".
-        #expect(Array(ShortcutAction.allCases.prefix(4)) == [.toggleWeather, .nextScene, .sendFlyBy, .postcard])
-        let theRest = ShortcutAction.allCases.dropFirst(4).filter { !$0.needsSnow }
+    @Test func theShortcutsThatNeedSnowComeLastInTheList() {
+        // The note under the list in Settings says "the last eight".
+        let winter = Array(ShortcutAction.allCases.suffix(8))
+        #expect(winter == [
+            .throwSnowball, .snowballFlurry, .rollSnowball, .buildSnowman, .buildWithSnowballs,
+            .addPenguin, .sendSnowplough, .clearSnow,
+        ])
+        let allNeedSnow = winter.allSatisfy { $0.needsSnow }
+        #expect(allNeedSnow)
+        let theRest = ShortcutAction.allCases.dropLast(8).filter { $0.needsSnow }
         #expect(theRest.isEmpty)
+        #expect(Array(ShortcutAction.allCases.prefix(2)) == [.toggleWeather, .nextScene])
     }
 }

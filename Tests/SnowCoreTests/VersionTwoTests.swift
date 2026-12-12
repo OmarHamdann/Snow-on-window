@@ -173,7 +173,7 @@ struct AutomaticWeatherTests {
             let wintry = WeatherForecaster.next(
                 rhythm: .seasons, current: .gentleSnowfall, month: 1, hour: 12, southern: false, using: &generator
             )
-            #expect(wintry == .blizzard || wintry == .hailstorm)
+            #expect(wintry == .blizzard || wintry == .hailstorm || wintry == .wintryShower)
         }
     }
 

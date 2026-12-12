@@ -158,6 +158,14 @@ class SceneryEffect: EffectEngine {
     }
 }
 
+/// A cloudy sky: nothing falls from it and nothing lands. The clouds themselves belong to the
+/// screen and not to this, so that they can carry on into whatever weather comes next: see
+/// `CloudDeck`. This is the weather there is when there is nothing but them.
+@MainActor
+final class CloudyEffect: SceneryEffect {
+    override var debugSummary: String { "nothing falling" }
+}
+
 /// Fog: banks of it drifting slowly across the screen, and lying thicker towards the ground.
 ///
 /// The wind setting says which way it drifts and how fast. How thick it is, the Intensity

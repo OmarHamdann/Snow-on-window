@@ -384,6 +384,8 @@ final class SnowmanStage {
         updateSweeping()
         if visible {
             wakeIfBusy()
+            // A fire that was lit while they were out of sight is still burning.
+            if !heat.isEmpty { wakeThaw() }
         } else {
             physicsTimer?.invalidate()
             physicsTimer = nil
@@ -396,6 +398,9 @@ final class SnowmanStage {
 
     // MARK: - Adding and removing
 
+    /// Told each time a snowman is built, however it was.
+    var onBuilt: (() -> Void)?
+
     /// Stands a new snowman with its feet at `feet`, in AppKit screen coordinates.
     func addSnowman(atFeet feet: CGPoint, variant: Int, scale: CGFloat = 1) {
         var all = settings.snowmen
@@ -405,6 +410,7 @@ final class SnowmanStage {
         )
         all.append(snowman)
         settings.snowmen = all
+        onBuilt?()
         sync()
         guard let made = standing[snowman.id] else { return }
         // It pops into being where the snowballs were stacked.
@@ -2612,6 +2618,70 @@ final class SnowmanStage {
         updateSweeping()
     }
 
+    // MARK: - Heat
+
+    /// What is warm on the desktop: a fire, a lamp. In AppKit screen coordinates.
+    private var heat: [HeatSource] = []
+    private var heatLookedAt: CFTimeInterval = 0
+
+    /// Says where the warmth now is. A snowman near a fire sags, one the lamp is held to melts
+    /// right down, and a snowball lying in the warmth melts away. When the warmth has gone and
+    /// it is still cold, they grow back.
+    func setHeat(_ sources: [HeatSource]) {
+        guard sources != heat else { return }
+        heat = sources
+        guard isVisible else { return }
+        let now = CACurrentMediaTime()
+        // The lamp moves many times a second, and this is looked into a few times a second at most.
+        if now - heatLookedAt >= 0.3 { applyHeat(at: now) }
+        wakeThaw()
+    }
+
+    /// How far the warmth there is melts a snowman where it stands.
+    private func warmed(_ piece: Standing) -> CGFloat {
+        guard !heat.isEmpty, !piece.isCovered else { return 0 }
+        // About the middle of it: a third of the way up.
+        let middle = CGPoint(x: piece.spot.x, y: piece.spot.y + 34 * piece.scale)
+        return Heat.snowmanMelt(at: middle, from: heat)
+    }
+
+    /// Sets each snowman melting or growing back as the warmth near it now has it. While the
+    /// weather is melting them all, it makes no difference.
+    private func applyHeat(at now: CFTimeInterval) {
+        heatLookedAt = now
+        guard thawTime == nil else { return }
+        let time = CGFloat(now)
+        for id in Array(standing.keys) {
+            guard var piece = standing[id], piece.parts != nil, !piece.isCarried else { continue }
+            let wanted = warmed(piece)
+            let current = piece.melt.value(at: time)
+            // Already on its way there, or as near as makes no difference.
+            if abs(piece.melt.target - wanted) < 0.03 { continue }
+            if wanted > current {
+                piece.melt.head(to: wanted, fullTime: Heat.snowmanMeltTime, at: time)
+                piece.cap.head(to: 0, fullTime: SnowmanMelt.capMeltTime, at: time)
+            } else {
+                piece.melt.head(to: wanted, fullTime: SnowmanMelt.regrowTime, at: time)
+                if wanted < 0.02 { growCap(&piece, at: time) }
+            }
+            piece.isAway = false
+            standing[id] = piece
+            show(id)
+            showThaw(piece, at: now)
+        }
+        // A snowball left lying in the warmth melts: one at a time.
+        guard !heat.isEmpty else { return }
+        for id in looseOrder where id != pushing {
+            guard let piece = standing[id], isSingleBall(piece), !piece.isCarried, !piece.isCovered,
+                  field.balls[id]?.isAirborne != true else { continue }
+            let middle = CGPoint(x: piece.spot.x, y: piece.spot.y + piece.roll.radius)
+            if Heat.warmth(at: middle, from: heat) >= Heat.snowballMelts {
+                melt(id)
+                break
+            }
+        }
+    }
+
     /// How hard it is snowing, for the snow that settles on hats. Nothing when it is not snowing.
     func setSnowfall(_ intensity: CGFloat) {
         guard intensity != snowfall else { return }
@@ -2644,7 +2714,8 @@ final class SnowmanStage {
                 // A puddle that was drying up stops when the rain comes back.
                 if dryTime == nil { piece.dry.hold(at: time) }
             } else {
-                piece.melt.head(to: 0, fullTime: SnowmanMelt.regrowTime, at: time)
+                // Back to whole, or as nearly as the warmth beside it lets it be.
+                piece.melt.head(to: warmed(piece), fullTime: SnowmanMelt.regrowTime, at: time)
                 // Its hat is back first, and it grows up under it.
                 piece.dry.head(to: 0, fullTime: 1.2, at: time)
                 piece.isAway = false
@@ -2675,6 +2746,12 @@ final class SnowmanStage {
         let now = CACurrentMediaTime()
         let time = CGFloat(now)
         var busy = false
+        if !heat.isEmpty {
+            // A snowman may have been built by the fire, or carried to it or away from it,
+            // since last time: while anything is warm, this goes on being looked into.
+            applyHeat(at: now)
+            busy = true
+        }
         for id in Array(standing.keys) {
             guard var piece = standing[id], piece.parts != nil else { continue }
             let melted = piece.melt.value(at: time)

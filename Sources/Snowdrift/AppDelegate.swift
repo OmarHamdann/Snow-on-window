@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var menuBar: MenuBarController?
     private var wallpapers: WallpaperManager?
     private var settingsWindow: SettingsWindowController?
+    private var almanacWindow: AlmanacWindowController?
     private var languageObserver: NSObjectProtocol?
     private let hotKeys = HotKeys()
 
@@ -52,12 +53,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             weather: overlays.realWeather,
             shortcutProblems: { ShortcutAction.allCases.filter { hotKeys.refused[$0] != nil } }
         )
+        let almanacWindow = AlmanacWindowController(
+            almanac: { [weak overlays] in overlays?.almanac ?? Almanac() },
+            tonight: { [weak overlays] in overlays?.skyLine },
+            coming: { [weak overlays] in overlays?.skyComing ?? [] },
+            clear: { [weak overlays] in overlays?.clearAlmanac() }
+        )
+        overlays.onAlmanacChange = { [weak almanacWindow] in almanacWindow?.almanacDidChange() }
         let menuBar = MenuBarController(
             settings: settings,
             status: { [weak overlays] in overlays?.status ?? .unavailable },
             winter: winter,
             weather: overlays.realWeather,
-            openSettings: { [weak settingsWindow] in settingsWindow?.show() }
+            openSettings: { [weak settingsWindow] in settingsWindow?.show() },
+            openAlmanac: { [weak almanacWindow] in almanacWindow?.show() },
+            skyLine: { [weak overlays] in overlays?.skyLine }
         )
         overlays.onStatusChange = { [weak self, weak menuBar, weak settingsWindow] in
             // First, so the settings window is told of any shortcut macOS would not hand over.
@@ -73,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.overlays = overlays
         self.menuBar = menuBar
         self.settingsWindow = settingsWindow
+        self.almanacWindow = almanacWindow
         NSApp.mainMenu = makeMainMenu()
         overlays.start()
         updateHotKeys()
@@ -181,6 +192,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "hotkeys":
             hotKeys.debugLines().forEach(say)
             return true
+        case "quit" where parts.count == 1:
+            // As Quit in the menu does it, so that what is kept on quitting is kept.
+            say("quit: quitting")
+            NSApp.terminate(nil)
+            return true
         case "hotkey" where parts.count == 2:
             // "hotkey=throwSnowball": as if its keys had been pressed, with the pointer where it is.
             guard let action = ShortcutAction(rawValue: parts[1]) else {
@@ -195,6 +211,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // typed there. It goes on the internet unless SNOWDRIFT_PLACES_FILE gives the answer.
             settingsWindow?.debugFind(parts[1])
             say("find: looking for \(parts[1])")
+            return true
+        case "almanac" where parts.count == 2 && parts[1] == "show":
+            almanacWindow?.show()
+            return true
+        case "almanac" where parts.count == 2 && parts[1] == "close":
+            almanacWindow?.close()
+            return true
+        case "almanac" where parts.count == 2 && parts[1] == "shot":
+            guard let folder = ProcessInfo.processInfo.environment["SNOWDRIFT_SNAPSHOT_DIR"],
+                  let shot = almanacWindow?.debugSnapshot() else {
+                say("almanac: no picture (is SNOWDRIFT_SNAPSHOT_DIR set?)")
+                return true
+            }
+            let directory = URL(fileURLWithPath: folder, isDirectory: true)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let name = "almanac-\(Localizer.shared.language.rawValue).png"
+            DebugTools.writePNG(shot.image, to: directory.appendingPathComponent(name), backdrop: shot.backdrop)
+            say("almanac: saved \(name), \(shot.image.width)x\(shot.image.height)")
             return true
         case "settings" where parts.count == 1:
             settingsWindow?.show()

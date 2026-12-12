@@ -3,9 +3,14 @@ import Foundation
 /// The weather the app can show.
 public enum EffectKind: String, CaseIterable, Sendable {
     case snow
+    /// Sleet: rain and snow falling together, which lies as slush.
+    case sleet
     case rain
     /// Hailstones, which bounce off whatever they land on.
     case hail
+    /// A sandstorm: sand blown nearly flat across the screen, which lies in rippled dunes and
+    /// runs off the ends of what it lies on in thin streams.
+    case sandstorm
     case leaves
     case sakura
     case fireflies
@@ -13,6 +18,8 @@ public enum EffectKind: String, CaseIterable, Sendable {
     case meteors
     /// Fog, drifting by in banks.
     case fog
+    /// Clouds drifting across a sky that nothing falls from.
+    case cloudy
     /// The northern lights.
     case aurora
     /// A clear sky. Nothing falls: by day a few swallows cross it, and at night the stars are out.
@@ -75,6 +82,16 @@ public final class Settings {
         case paperBoats
         case flyKite
         case realWeatherPlace
+        case clouds
+        case snowCondition
+        case rainOnGlass
+        case mistedGlass
+        case garden
+        case whirlwinds
+        case campfire
+        case warmLamp
+        case skyCalendar
+        case remembersSnow
     }
 
     /// Posted on the main thread after any value changes. `object` is the `Settings` instance.
@@ -126,6 +143,16 @@ public final class Settings {
             Key.skittles.rawValue: false,
             Key.paperBoats.rawValue: true,
             Key.flyKite.rawValue: false,
+            Key.clouds.rawValue: true,
+            Key.snowCondition.rawValue: SnowCondition.ordinary.rawValue,
+            Key.rainOnGlass.rawValue: true,
+            Key.mistedGlass.rawValue: true,
+            Key.garden.rawValue: true,
+            Key.whirlwinds.rawValue: true,
+            Key.campfire.rawValue: false,
+            Key.warmLamp.rawValue: false,
+            Key.skyCalendar.rawValue: true,
+            Key.remembersSnow.rawValue: true,
         ])
     }
 
@@ -487,6 +514,73 @@ public final class Settings {
     public var realWeatherPlace: WeatherPlace? {
         get { WeatherPlace(encoded: defaults.string(forKey: Key.realWeatherPlace.rawValue) ?? "") }
         set { set(newValue?.encoded ?? "", for: .realWeatherPlace) }
+    }
+
+    /// Clouds drift across the top of the screen in the kinds of weather that have them: dark over
+    /// rain, pale over snow, a few over falling leaves. The Clouds kind of weather has them whatever
+    /// this says.
+    public var clouds: Bool {
+        get { defaults.bool(forKey: Key.clouds.rawValue) }
+        set { set(newValue, for: .clouds) }
+    }
+
+    /// What the snow is like when it snows: powder, as it usually is, or wet. Sleet lays slush
+    /// whatever is chosen here, and slush is never what is chosen.
+    public var snowCondition: SnowCondition {
+        get {
+            let stored = SnowCondition(rawValue: defaults.string(forKey: Key.snowCondition.rawValue) ?? "") ?? .ordinary
+            return SnowCondition.choices.contains(stored) ? stored : .ordinary
+        }
+        set { set((SnowCondition.choices.contains(newValue) ? newValue : .ordinary).rawValue, for: .snowCondition) }
+    }
+
+    /// In wet weather drops land on the glass of the screen itself, sit there, and run down it.
+    public var rainOnGlass: Bool {
+        get { defaults.bool(forKey: Key.rainOnGlass.rawValue) }
+        set { set(newValue, for: .rainOnGlass) }
+    }
+
+    /// In damp weather the glass of the screen mists over, and the pointer wipes it clear.
+    public var mistedGlass: Bool {
+        get { defaults.bool(forKey: Key.mistedGlass.rawValue) }
+        set { set(newValue, for: .mistedGlass) }
+    }
+
+    /// Grass, small flowers and mushrooms come up along the tops of the windows and the Dock after
+    /// rain, and frost or a hard shake knocks them back.
+    public var garden: Bool {
+        get { defaults.bool(forKey: Key.garden.rawValue) }
+        set { set(newValue, for: .garden) }
+    }
+
+    /// A small whirlwind crosses now and then in snow, a sandstorm, autumn leaves and blossom.
+    public var whirlwinds: Bool {
+        get { defaults.bool(forKey: Key.whirlwinds.rawValue) }
+        set { set(newValue, for: .whirlwinds) }
+    }
+
+    /// A campfire burns on the Dock: snow near it melts, and animals come to it.
+    public var campfire: Bool {
+        get { defaults.bool(forKey: Key.campfire.rawValue) }
+        set { set(newValue, for: .campfire) }
+    }
+
+    /// A warm lamp goes about with the pointer, and melts the snow it is held near.
+    public var warmLamp: Bool {
+        get { defaults.bool(forKey: Key.warmLamp.rawValue) }
+        set { set(newValue, for: .warmLamp) }
+    }
+
+    /// Shooting stars on the nights of the yearly showers, a sky full of stars on the longest night, and a full moon that lights the snow.
+    public var skyCalendar: Bool {
+        get { defaults.bool(forKey: Key.skyCalendar.rawValue) }
+        set { set(newValue, for: .skyCalendar) }
+    }
+
+    /// What is lying when the app is closed is still lying when it is opened again, and deeper for the time it went on falling unseen.
+    public var remembersSnow: Bool {
+        get { defaults.bool(forKey: Key.remembersSnow.rawValue) }
+        set { set(newValue, for: .remembersSnow) }
     }
 
     /// Which language the app's menus and windows use: the Mac's own, or one picked here.

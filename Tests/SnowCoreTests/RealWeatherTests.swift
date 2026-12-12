@@ -99,11 +99,18 @@ struct RealWeatherRecipeTests {
     }
 
     @Test func eachKindOfWeatherIsShownAsTheNearestThingTheAppHas() {
-        for code in [0, 1, 2, 3] { #expect(recipe(code)?.effect == .clear, "\(code)") }
+        for code in [0, 1] { #expect(recipe(code)?.effect == .clear, "\(code)") }
+        // Cloud is shown as cloud: a little of it when the sky is partly cloudy, a sky full when overcast.
+        for code in [2, 3] { #expect(recipe(code)?.effect == .cloudy, "\(code)") }
+        #expect((recipe(2)?.intensity ?? 9) < (recipe(3)?.intensity ?? 0))
         for code in [45, 48] { #expect(recipe(code)?.effect == .fog, "\(code)") }
-        for code in [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 97] {
+        for code in [51, 53, 55, 61, 63, 65, 80, 81, 82, 95, 97] {
             #expect(recipe(code)?.effect == .rain, "\(code)")
         }
+        // Rain that freezes as it falls is the nearest thing there is to sleet.
+        for code in [56, 57, 66, 67] { #expect(recipe(code)?.effect == .sleet, "\(code)") }
+        #expect((recipe(56)?.intensity ?? 9) < (recipe(57)?.intensity ?? 0))
+        #expect((recipe(66)?.intensity ?? 9) < (recipe(67)?.intensity ?? 0))
         for code in [71, 73, 75, 77, 85, 86] { #expect(recipe(code)?.effect == .snow, "\(code)") }
         for code in [96, 99] { #expect(recipe(code)?.effect == .hail, "\(code)") }
     }
@@ -211,6 +218,31 @@ struct RealWeatherRecipeTests {
     }
 }
 
+@Suite("Real weather: how cold it is says what the snow is like")
+struct RealSnowConditionTests {
+    private func recipe(code: Int, temperature: Double) -> WeatherScene.Recipe? {
+        RealWeather.recipe(for: WeatherReport(code: code, temperature: temperature), windBefore: 0)
+    }
+
+    @Test func snowIsPowderInAHardFrostAndWetNearFreezing() {
+        for code in [71, 73, 75, 77, 85, 86] {
+            #expect(recipe(code: code, temperature: -12)?.effect == .snow)
+            #expect(recipe(code: code, temperature: -12)?.condition == .powder)
+            #expect(recipe(code: code, temperature: -3)?.condition == .ordinary)
+            #expect(recipe(code: code, temperature: 0.5)?.condition == .wet)
+        }
+    }
+
+    @Test func weatherThatIsNotSnowHasNothingToSayAboutIt() {
+        // Rain, freezing rain (which is shown as sleet), overcast, and a clear sky.
+        for code in [63, 66, 3, 0] {
+            #expect(recipe(code: code, temperature: -10)?.condition == nil)
+            #expect(recipe(code: code, temperature: 5)?.condition == nil)
+        }
+        #expect(recipe(code: 66, temperature: -1)?.effect == .sleet)
+    }
+}
+
 @Suite("Real weather: asking the service and reading its answers")
 struct OpenMeteoTests {
     private func items(_ url: URL) -> [String: String] {
@@ -294,7 +326,8 @@ struct OpenMeteoTests {
 
         // Overcast with a gusty breeze out of the west-north-west.
         let recipe = try #require(RealWeather.recipe(for: report, windBefore: 0))
-        #expect(recipe.effect == .clear)
+        #expect(recipe.effect == .cloudy)
+        #expect(Clouds.cover(for: recipe.effect, intensity: recipe.intensity).amount > 0.9)
         #expect(recipe.wind == 0.25)
         #expect(recipe.gusts)
         #expect(recipe.lightning == nil)

@@ -1,3 +1,4 @@
+import Foundation
 import SnowCore
 
 // The app's names for things, in the language in use.
@@ -8,13 +9,16 @@ extension EffectKind {
     var localizedName: String {
         switch self {
         case .snow: return L10n.text("effect.snow", "Snow")
+        case .sleet: return L10n.text("effect.sleet", "Sleet")
         case .rain: return L10n.text("effect.rain", "Rain")
         case .hail: return L10n.text("effect.hail", "Hail")
+        case .sandstorm: return L10n.text("effect.sandstorm", "Sandstorm")
         case .leaves: return L10n.text("effect.leaves", "Leaves")
         case .sakura: return L10n.text("effect.sakura", "Sakura")
         case .fireflies: return L10n.text("effect.fireflies", "Fireflies")
         case .meteors: return L10n.text("effect.meteors", "Shooting Stars")
         case .fog: return L10n.text("effect.fog", "Fog")
+        case .cloudy: return L10n.text("effect.cloudy", "Clouds")
         case .aurora: return L10n.text("effect.aurora", "Northern Lights")
         case .clear: return L10n.text("effect.clear", "Clear Sky")
         }
@@ -25,10 +29,15 @@ extension EffectKind {
         switch self {
         case .snow:
             return lightly ? L10n.text("status.snow.light", "Snowing lightly") : L10n.text("status.snow", "Snowing")
+        case .sleet:
+            return lightly ? L10n.text("status.sleet.light", "A little sleet falling") : L10n.text("status.sleet", "Sleet falling")
         case .rain:
             return lightly ? L10n.text("status.rain.light", "Raining lightly") : L10n.text("status.rain", "Raining")
         case .hail:
             return lightly ? L10n.text("status.hail.light", "Hailing lightly") : L10n.text("status.hail", "Hailing")
+        case .sandstorm:
+            return lightly
+                ? L10n.text("status.sandstorm.light", "A little sand blowing") : L10n.text("status.sandstorm", "Sand blowing")
         case .leaves:
             return lightly
                 ? L10n.text("status.leaves.light", "A few leaves falling") : L10n.text("status.leaves", "Leaves falling")
@@ -43,6 +52,9 @@ extension EffectKind {
                 ? L10n.text("status.meteors.light", "A few stars falling") : L10n.text("status.meteors", "Stars falling")
         case .fog:
             return lightly ? L10n.text("status.fog.light", "A little fog drifting") : L10n.text("status.fog", "Fog drifting")
+        case .cloudy:
+            return lightly
+                ? L10n.text("status.cloudy.light", "A few clouds drifting") : L10n.text("status.cloudy", "Clouds drifting")
         case .aurora:
             return lightly
                 ? L10n.text("status.aurora.light", "Faint northern lights") : L10n.text("status.aurora", "Northern lights out")
@@ -67,7 +79,55 @@ extension ShortcutAction {
         case .sendSnowplough: return L10n.text("winter.sendPlough", "Send Snowplough Now")
         case .sendFlyBy: return L10n.text("sights.sendFlyBy", "Send a Fly-By Now")
         case .postcard: return L10n.text("shortcut.postcard", "Save a Postcard")
+        case .breatheOnGlass: return L10n.text("sights.breathe", "Breathe on the Glass")
+        case .scatterCrumbs: return L10n.text("sights.crumbs", "Scatter Crumbs for the Birds")
+        case .sendWhirlwind: return L10n.text("sights.whirlwind", "Send a Whirlwind")
+        case .throwPaperPlane: return L10n.text("toys.paperPlane", "Throw a Paper Plane")
+        case .blowBubbles: return L10n.text("toys.bubbles", "Blow Soap Bubbles")
+        case .blowDandelion: return L10n.text("toys.dandelion", "Blow a Dandelion Clock")
+        case .lightCampfire: return L10n.text("heat.campfire", "Light or Put Out the Campfire")
+        case .warmLamp: return L10n.text("heat.lamp", "Warm Lamp On or Off")
+        case .buildWithSnowballs: return L10n.text("winter.buildWithSnowballs", "Build with Snowballs")
         case .clearSnow: return L10n.text("winter.clearSnow", "Clear the Snow")
+        }
+    }
+
+    /// A line of explanation for the ones that came with version 4, shown when the pointer
+    /// rests on them in the menu and under them in the settings window.
+    var localizedTip: String? {
+        switch self {
+        case .scatterCrumbs:
+            return L10n.text(
+                "sights.crumbs.tip",
+                "Crumbs fall on whatever is under the pointer when the shortcut is pressed, and the birds fly down to peck at them, bringing a couple more with them. Birds are about in most kinds of weather, though not in hail, a sandstorm or the weather of the night."
+            )
+        case .sendWhirlwind:
+            return L10n.text(
+                "sights.whirlwind.tip",
+                "A small whirlwind runs along whatever is under the pointer when the shortcut is pressed, lifts what lies in its way and drops it further on."
+            )
+        case .throwPaperPlane:
+            return L10n.text(
+                "toys.paperPlane.tip",
+                "A paper plane is thrown from the pointer when the shortcut is pressed. It glides, stalls and swoops with the wind, turns at the sides of the screen, and thrown hard enough goes right over in a loop. It lands on a window, the Dock or the bottom of the screen and lies there a few minutes. Sweep the pointer quickly past one that is lying and it is flicked into the air again."
+            )
+        case .blowBubbles:
+            return L10n.text(
+                "toys.bubbles.tip",
+                "A breath of soap bubbles drifts off from the pointer on the wind. Each lasts a few seconds, sits a moment where it settles, and bursts at a touch of the pointer. One that settles on snow while it is freezing turns to ice."
+            )
+        case .blowDandelion:
+            return L10n.text(
+                "toys.dandelion.tip",
+                "The seeds of a dandelion clock float off from the pointer on the wind and settle on windows, the Dock and the bottom of the screen. Brush the pointer past seeds that are lying and they lift again. Neither they nor soap bubbles last long in the wet."
+            )
+        case .buildWithSnowballs:
+            return L10n.text(
+                "winter.buildWithSnowballs.tip",
+                "Builds a wall, an arch and a lantern of snowballs in turn, on whatever is under the pointer when the shortcut is pressed. No more than four stand on a screen at once: a fifth brings the oldest down."
+            )
+        default:
+            return nil
         }
     }
 }
@@ -79,16 +139,32 @@ extension WeatherScene {
         switch self {
         case .gentleSnowfall: return L10n.text("scene.gentleSnowfall", "Gentle Snowfall")
         case .blizzard: return L10n.text("scene.blizzard", "Blizzard")
+        case .wintryShower: return L10n.text("scene.wintryShower", "Wintry Shower")
         case .lightShower: return L10n.text("scene.lightShower", "Light Shower")
         case .thunderstorm: return L10n.text("scene.thunderstorm", "Thunderstorm")
         case .hailstorm: return L10n.text("scene.hailstorm", "Hailstorm")
+        case .desertWind: return L10n.text("scene.desertWind", "Desert Wind")
         case .autumnBreeze: return L10n.text("scene.autumnBreeze", "Autumn Breeze")
         case .blossomDrift: return L10n.text("scene.blossomDrift", "Blossom Drift")
         case .summerNight: return L10n.text("scene.summerNight", "Summer Night")
         case .starryNight: return L10n.text("scene.starryNight", "Starry Night")
         case .mistyMorning: return L10n.text("scene.mistyMorning", "Misty Morning")
+        case .passingClouds: return L10n.text("scene.passingClouds", "Passing Clouds")
         case .clearSky: return L10n.text("scene.clearSky", "Clear Sky")
         case .northernLights: return L10n.text("scene.northernLights", "Northern Lights")
+        }
+    }
+}
+
+@MainActor
+extension SnowCondition {
+    /// What the snow is like, as the menu and the settings window put it. Slush is never
+    /// offered: it is what sleet brings.
+    var localizedName: String {
+        switch self {
+        case .powder: return L10n.text("snow.powder", "Powder")
+        case .ordinary, .slush, .sand: return L10n.text("snow.ordinary", "Ordinary")
+        case .wet: return L10n.text("snow.wet", "Wet")
         }
     }
 }
@@ -174,5 +250,45 @@ extension OverlayManager.Status {
         case .pausedWhileHidden:
             return L10n.text("status.paused.hidden", "Paused: hidden by a full-screen app")
         }
+    }
+}
+
+@MainActor
+extension YearlyShower {
+    /// Its name, as it stands in a sentence: "the Geminids".
+    var localizedName: String {
+        switch self {
+        case .quadrantids: return L10n.text("sky.shower.quadrantids", "the Quadrantids")
+        case .lyrids: return L10n.text("sky.shower.lyrids", "the Lyrids")
+        case .etaAquariids: return L10n.text("sky.shower.etaAquariids", "the Eta Aquariids")
+        case .perseids: return L10n.text("sky.shower.perseids", "the Perseids")
+        case .orionids: return L10n.text("sky.shower.orionids", "the Orionids")
+        case .leonids: return L10n.text("sky.shower.leonids", "the Leonids")
+        case .geminids: return L10n.text("sky.shower.geminids", "the Geminids")
+        case .ursids: return L10n.text("sky.shower.ursids", "the Ursids")
+        }
+    }
+}
+
+@MainActor
+extension SkyNight {
+    /// What is in the sky tonight, each thing as it stands in a sentence.
+    var localizedSights: [String] {
+        var sights: [String] = []
+        if let shower {
+            sights.append(L10n.format("sky.sight.shower", "shooting stars of %@", shower.localizedName))
+        }
+        if isLongestNight { sights.append(L10n.text("sky.sight.longestNight", "the longest night of the year")) }
+        if isFullMoon { sights.append(L10n.text("sky.sight.fullMoon", "a full moon")) }
+        return sights
+    }
+
+    /// A line about tonight's sky: "Tonight: shooting stars of the Geminids".
+    var localizedLine: String {
+        // Joined as the language the app is showing joins a list, which need not be the Mac's own.
+        let joiner = ListFormatter()
+        joiner.locale = Locale(identifier: Localizer.shared.language.rawValue)
+        let sights = localizedSights
+        return L10n.format("sky.tonight", "Tonight: %@", joiner.string(from: sights) ?? sights.joined(separator: ", "))
     }
 }

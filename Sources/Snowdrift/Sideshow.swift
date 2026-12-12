@@ -63,6 +63,23 @@ struct SideOptions: Equatable {
     var isDark = false
     /// A kite flies on a string from the pointer.
     var kite = false
+    /// Clouds drift over the weather that has them.
+    var clouds = true
+    /// Drops land on the glass of the screen in wet weather, and run down it.
+    var rainOnGlass = true
+    /// The glass mists over in damp weather.
+    var mistedGlass = true
+    /// Grass, flowers and mushrooms come up on the tops of the windows and the Dock after rain.
+    var garden = true
+    /// A small whirlwind crosses now and then where something is lying for it to lift.
+    var whirlwinds = true
+    /// A campfire burns on the Dock.
+    var campfire = false
+    /// A warm lamp goes about with the pointer.
+    var warmLamp = false
+    /// What the sky's own calendar has for tonight: nil by day, on an ordinary night, and when
+    /// nothing is wanted of it.
+    var sky: SkyNight?
 }
 
 @MainActor
@@ -109,6 +126,37 @@ final class Sideshow {
     private var acts: [(act: SideAct, due: CFTimeInterval, isLeaving: Bool)] = []
     /// The height of the menu bar, which nothing stands under.
     var topInset: CGFloat = 0
+    /// The undersides of the windows on this screen: what there is to stand under, out of the
+    /// rain. Only kept up to date while `needsEaves` says something here goes by them.
+    var eaves: [Eave] = []
+    /// How deep the snow lies at a spot on an edge, in scene coordinates. What stands on an
+    /// edge stands on top of the snow there.
+    var snowDepth: (Surface.Owner, CGFloat) -> CGFloat = { _, _ in 0 }
+    /// Knocks a share of the snow lying on a stretch of an edge into the air, at a speed in
+    /// points per second: what something does that lands in it.
+    var kickUpSnow: (Surface.Owner, ClosedRange<CGFloat>, CGFloat, CGFloat) -> Void = { _, _, _, _ in }
+    /// Lifts whatever the weather has left lying on a stretch of an edge, as a whirlwind does
+    /// that is passing over it: its foot is at the spot given, and it is going right (+1) or left (-1).
+    var whirl: (Surface.Owner, ClosedRange<CGFloat>, CGPoint, CGFloat) -> Void = { _, _, _, _ in }
+    /// Takes the snow off a stretch of an edge, as a snowball rolling over it does, and says
+    /// how much there was.
+    var gatherSnow: (Surface.Owner, ClosedRange<CGFloat>) -> CGFloat = { _, _ in 0 }
+    /// A snowball of some size has crumbled at a spot, going at some velocity, on an edge or
+    /// in the air: what it was made of flies out as loose snow. It leaves no mark.
+    var scatterSnow: (CGFloat, CGPoint, CGVector, Bool) -> Void = { _, _, _, _ in }
+    /// Shows a puff of snow at a spot.
+    var puff: (CGPoint) -> Void = { _ in }
+    /// Whether it is dark out, for what shows a light.
+    var isDark = false
+    /// Where a fire is burning on this screen, if one is: its edge, and where along the screen.
+    var fire: (owner: Surface.Owner, x: CGFloat)?
+    /// Called when something happens here that is worth remembering having seen.
+    var onSighting: ((Sighting) -> Void)?
+
+    /// Makes a note of something worth remembering having seen.
+    func note(_ sighting: Sighting) {
+        onSighting?(sighting)
+    }
     /// How each edge that carries something is moving, and a load lying on it that says when
     /// it has been jerked too hard for anything to hold on.
     private struct Ridden {
@@ -169,6 +217,18 @@ final class Sideshow {
         }
         if name == "firework" {
             fireworks.volley(1)
+            return true
+        }
+        if name == "shooting-star" { return sky?.debugTrigger(name) ?? false }
+        if name == "plane" { return throwPaperPlane(from: pointer ?? nearPointer) }
+        if name == "plane-hard" { return throwPaperPlane(from: pointer ?? nearPointer, hard: true) }
+        if name == "bubbles" { return blow(.bubble, from: pointer ?? nearPointer) }
+        if name == "seeds" { return blow(.seed, from: pointer ?? nearPointer) }
+        if let kind = SnowWork(rawValue: name) { return buildWithSnowballs(kind, near: pointer ?? nearPointer) }
+        if name == "whirlwind" {
+            if !sendWhirlwind(near: pointer ?? nearPointer) {
+                Narrator.say("whirlwind: nowhere to run, or one is out already")
+            }
             return true
         }
         return acts.contains { $0.act.debugTrigger(name) }
@@ -257,9 +317,254 @@ final class Sideshow {
         case .hedgehog: act = HedgehogAct(show: self)
         case .butterflies: act = ButterflyAct(show: self, intensity: intensity)
         case .owl: act = OwlAct(show: self)
+        case .fox: act = FoxAct(show: self)
         }
         add(act)
         cast = (animal, act)
+    }
+
+    /// Where the fox has settled down, if it is out and has: its edge and where along the screen.
+    var foxRest: (owner: Surface.Owner, x: CGFloat)? {
+        (cast?.act as? FoxAct)?.restingPlace
+    }
+
+    // MARK: - Birds
+
+    private var birds: BirdAct?
+    private var birdsShelter = false
+
+    /// Brings the small birds out, or sends them off.
+    /// - Parameters:
+    ///   - count: How many there are about; none sends them off.
+    ///   - underCover: It is wet, and they stand only where a window keeps the rain off them.
+    ///   - fluffed: It is cold, and they sit puffed up.
+    func setBirds(_ count: Int, underCover: Bool, fluffed: Bool) {
+        birdsShelter = count > 0 && underCover
+        if count > 0 {
+            if birds == nil {
+                let act = BirdAct(show: self)
+                add(act)
+                birds = act
+            }
+            birds?.set(count: count, underCover: underCover, fluffed: fluffed)
+        } else if let act = birds {
+            retire(act)
+            birds = nil
+        }
+    }
+
+    // MARK: - The garden
+
+    private var garden: GardenAct?
+
+    /// - Parameter weather: What the weather of the moment is to a garden: rain brings it up
+    ///   and frost kills it.
+    func setGarden(_ wanted: Bool, weather: Garden.Weather) {
+        if wanted {
+            if garden == nil {
+                let act = GardenAct(show: self)
+                add(act)
+                garden = act
+            }
+            garden?.set(weather: weather)
+        } else if let act = garden {
+            retire(act)
+            garden = nil
+        }
+    }
+
+    // MARK: - The sky's own calendar
+
+    private var sky: SkyAct?
+
+    /// Puts tonight's sky up, or takes it down.
+    /// - Parameters:
+    ///   - night: Nil when there is nothing to show.
+    ///   - showsSky: The weather leaves some sky to be seen.
+    ///   - snowLies: There is snow about for moonlight to fall on.
+    func setSky(_ night: SkyNight?, showsSky: Bool, snowLies: Bool) {
+        guard let night else {
+            if let act = sky {
+                retire(act)
+                sky = nil
+            }
+            return
+        }
+        if sky == nil {
+            let act = SkyAct(show: self)
+            add(act)
+            sky = act
+        }
+        sky?.set(night, showsSky: showsSky, snowLies: snowLies)
+    }
+
+    // MARK: - Heat
+
+    private var campfire: CampfireAct?
+    private var lamp: LampAct?
+    private var warm: [HeatSource.Kind: HeatSource] = [:]
+
+    /// What is warm on this screen just now, in scene coordinates.
+    var heat: [HeatSource] {
+        [warm[.campfire], warm[.lamp]].compactMap { $0 }
+    }
+
+    /// Told whenever what is warm on this screen changes: a fire lit or put out, the lamp moved.
+    var onHeat: (([HeatSource]) -> Void)?
+
+    /// Says where something warm now is, or that it has gone.
+    func setHeat(_ kind: HeatSource.Kind, _ source: HeatSource?) {
+        guard warm[kind] != source else { return }
+        warm[kind] = source
+        onHeat?(heat)
+    }
+
+    /// Lights the campfire on this screen, or puts it out.
+    /// - Parameters:
+    ///   - low: It is wet out, and a fire burns low.
+    ///   - isDark: It is night, when its light shows most.
+    func setCampfire(_ wanted: Bool, low: Bool, isDark: Bool) {
+        if wanted {
+            if campfire == nil {
+                let act = CampfireAct(show: self)
+                act.set(low: low, isDark: isDark)
+                add(act)
+                campfire = act
+                // At once, if there is somewhere for it: nobody waits a second for a fire to light.
+                if !isPaused { act.layNow() }
+            } else {
+                campfire?.set(low: low, isDark: isDark)
+            }
+        } else if let act = campfire {
+            retire(act)
+            campfire = nil
+        }
+    }
+
+    /// The stretch of its edge the campfire takes up, if one is burning here.
+    var campfireSpan: (owner: Surface.Owner, across: ClosedRange<CGFloat>)? {
+        campfire?.span
+    }
+
+    /// Turns the warm lamp under the pointer on or off.
+    func setLamp(_ wanted: Bool) {
+        if wanted, lamp == nil {
+            let act = LampAct(show: self)
+            add(act)
+            lamp = act
+        } else if !wanted, let act = lamp {
+            retire(act)
+            lamp = nil
+        }
+    }
+
+    // MARK: - Things thrown and blown
+
+    /// What the paper planes, bubbles and seeds need to know of the weather.
+    var toyWeather = ToyWeather()
+    private var planes: PaperPlaneAct?
+    private var bubbles: DriftToyAct?
+    private var seeds: DriftToyAct?
+
+    /// Throws a paper plane from a spot in scene coordinates, or from the middle of the screen.
+    @discardableResult
+    func throwPaperPlane(from point: CGPoint?, hard: Bool = false) -> Bool {
+        let act: PaperPlaneAct
+        if let planes {
+            act = planes
+            act.comeBack()
+        } else {
+            act = PaperPlaneAct(show: self)
+            planes = act
+        }
+        add(act)
+        return act.throwOne(from: point, hard: hard)
+    }
+
+    /// Blows a breath of soap bubbles, or a dandelion clock, from a spot in scene coordinates.
+    @discardableResult
+    func blow(_ kind: Drifters.Kind, from point: CGPoint?) -> Bool {
+        let act: DriftToyAct
+        if let made = kind == .bubble ? bubbles : seeds {
+            act = made
+            act.comeBack()
+        } else {
+            act = DriftToyAct(show: self, kind: kind)
+            if kind == .bubble { bubbles = act } else { seeds = act }
+        }
+        add(act)
+        return act.blow(from: point)
+    }
+
+    // MARK: - Things built of snowballs
+
+    private var works: SnowWorkAct?
+
+    /// Starts building a wall, an arch or a lantern of snowballs under a spot in scene
+    /// coordinates, or anywhere there is room.
+    @discardableResult
+    func buildWithSnowballs(_ kind: SnowWork, near point: CGPoint?) -> Bool {
+        let act: SnowWorkAct
+        if let works {
+            act = works
+        } else {
+            act = SnowWorkAct(show: self)
+            works = act
+        }
+        add(act)
+        return act.build(kind, near: point)
+    }
+
+    /// What is built of snowballs on this screen: each one's edge, the stretch of the screen
+    /// it takes up, and what it is.
+    var snowWorkSpans: [(owner: Surface.Owner, across: ClosedRange<CGFloat>, kind: SnowWork)] {
+        works?.spans ?? []
+    }
+
+    // MARK: - Whirlwinds
+
+    private var whirlwinds: WhirlwindAct?
+    private var whirlKind = EffectKind.clear
+
+    /// - Parameters:
+    ///   - comeByThemselves: Whether one crosses now and then without being asked for.
+    ///   - kind: The weather of the moment, which is what a whirlwind is made of.
+    func setWhirlwinds(_ comeByThemselves: Bool, in kind: EffectKind) {
+        whirlKind = kind
+        if comeByThemselves, whirlwinds == nil { makeWhirlwinds() }
+        whirlwinds?.set(kind: kind, comesByItself: comeByThemselves)
+    }
+
+    @discardableResult
+    private func makeWhirlwinds() -> WhirlwindAct {
+        let act = WhirlwindAct(show: self)
+        act.set(kind: whirlKind, comesByItself: false)
+        add(act)
+        whirlwinds = act
+        return act
+    }
+
+    /// Sends a whirlwind now, along whatever is below a spot in scene coordinates, or anywhere.
+    /// - Returns: False if one is out already, or nothing on this screen is long enough for one.
+    @discardableResult
+    func sendWhirlwind(near point: CGPoint?) -> Bool {
+        (whirlwinds ?? makeWhirlwinds()).send(near: point)
+    }
+
+    /// Where a whirlwind is at this instant, if one is out: its foot, and how strongly it spins.
+    var whirlwindNow: (foot: CGPoint, strength: CGFloat)? {
+        whirlwinds?.whereabouts
+    }
+
+    /// Whether anything here goes by where the undersides of the windows are.
+    var needsEaves: Bool { birdsShelter }
+    var hasBirds: Bool { birds != nil }
+
+    /// Scatters crumbs on whatever is below a spot, in scene coordinates, to bring the birds.
+    /// - Returns: False if there are no birds about, or nothing below the spot for crumbs to lie on.
+    @discardableResult
+    func scatterCrumbs(at point: CGPoint) -> Bool {
+        birds?.scatterCrumbs(at: point) ?? false
     }
 
     // MARK: - Occasions
@@ -359,6 +664,7 @@ final class Sideshow {
     func strike(at point: CGPoint, velocity: CGVector) -> Bool {
         var struck = false
         for act in games.values where act.strike(at: point, velocity: velocity) { struck = true }
+        if works?.strike(at: point, velocity: velocity) == true { struck = true }
         return struck
     }
 
@@ -366,11 +672,19 @@ final class Sideshow {
     /// - Returns: The share of its speed it keeps: all of it if nothing was in its way.
     func meet(ball id: String, at point: CGPoint, radius: CGFloat, velocity: CGVector) -> CGFloat {
         games.values.reduce(CGFloat(1)) { $0 * $1.meet(ball: id, at: point, radius: radius, velocity: velocity) }
+            * (works?.meet(ball: id, at: point, radius: radius, velocity: velocity) ?? 1)
     }
 
     /// The stretches of the screen the other games take up, and on which edges.
     func gameSpans(apartFrom act: KnockGameAct) -> [(owner: Surface.Owner, across: ClosedRange<CGFloat>)] {
-        games.values.filter { $0 !== act }.compactMap(\.span) + obstacles()
+        games.values.filter { $0 !== act }.compactMap(\.span) + obstacles() + (campfire?.span.map { [$0] } ?? [])
+            + snowWorkSpans.map { ($0.owner, $0.across) }
+    }
+
+    /// What stands where a fire might be laid: the games, the snowmen, the igloo, and what
+    /// has been built of snowballs.
+    var standingThings: [(owner: Surface.Owner, across: ClosedRange<CGFloat>)] {
+        games.values.compactMap(\.span) + obstacles() + snowWorkSpans.map { ($0.owner, $0.across) }
     }
 
     /// Developer aid: where the middle of a piece of a game is, the highest one standing if
@@ -433,6 +747,11 @@ final class Sideshow {
             ridden[owner] = riding
         }
         for item in acts { item.act.surfacesDidChange() }
+        // Footprints go with the snow they were in: where a window has been made narrower, or
+        // another has come over it, there is none left for them to be in.
+        if !tracks.isEmpty {
+            tracks.keep { [unowned self] owner, offset in stretch(on: owner, at: offset, margin: 0) != nil }
+        }
     }
 
     /// Where the left end of an edge is at this instant: where the window has been dragged to,
@@ -594,6 +913,19 @@ final class Footprints: SideAct {
     /// The edge they were on has gone, and its layer with it.
     func forget(_ owner: Surface.Owner) {
         marks.removeAll { $0.owner == owner }
+    }
+
+    /// Takes away the marks that are no longer anywhere: `isThere` says whether an edge can
+    /// still be seen that far along it.
+    func keep(where isThere: (Surface.Owner, CGFloat) -> Bool) {
+        var lost = false
+        CALayer.withoutAnimation {
+            for mark in marks where !isThere(mark.owner, mark.layer.position.x) {
+                mark.layer.removeFromSuperlayer()
+                lost = true
+            }
+        }
+        if lost { marks.removeAll { $0.layer.superlayer == nil } }
     }
 
     func removeAll() {

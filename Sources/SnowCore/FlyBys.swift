@@ -14,8 +14,8 @@ public enum FlyBy: String, CaseIterable, Sendable {
     /// A comet, on starry nights.
     case comet
 
-    /// What flies past in a kind of weather. Nothing in hail, which nothing would fly through,
-    /// or in fog, in which nothing could be seen.
+    /// What flies past in a kind of weather. Nothing in hail or sleet, which nothing would fly
+    /// through, or in fog, in which nothing could be seen.
     /// - Parameter isNight: Whether it is dark out, which only a clear sky goes by: the kinds of
     ///   weather that belong to the night are night whatever the hour.
     public static func of(_ kind: EffectKind, isNight: Bool) -> FlyBy? {
@@ -26,7 +26,9 @@ public enum FlyBy: String, CaseIterable, Sendable {
         case .fireflies: return .balloon
         case .meteors, .aurora: return .comet
         case .clear: return isNight ? .comet : .balloon
-        case .hail, .fog: return nil
+        // Geese fly under cloud as they do in the rain; at night there is nothing to see them by.
+        case .cloudy: return isNight ? nil : .geese
+        case .hail, .sleet, .fog, .sandstorm: return nil
         }
     }
 

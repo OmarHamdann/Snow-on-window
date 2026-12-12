@@ -70,7 +70,7 @@
 "settings.shortcuts.use" = "Use keyboard shortcuts";
 "settings.shortcuts.use.note" = "They work whichever app is in front. Snowballs and snowmen go where the pointer is.";
 "settings.shortcuts.keys" = "Keys to hold";
-"settings.shortcuts.note" = "macOS tells Snowdrift when one of these is pressed, and nothing else you type. All but the first four work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off.";
+"settings.shortcuts.note" = "macOS tells Snowdrift when one of these is pressed, and nothing else you type. The last eight work only while it is snowing. If one gets in the way of another app, hold different keys or switch them off.";
 "settings.shortcuts.refused" = "macOS would not give Snowdrift %@. Another app may be using it.";
 
 /* Settings window */
@@ -159,7 +159,7 @@
 /* Version 3, round two: an animal for each kind of weather */
 "menu.sights" = "Sights and Sounds";
 "switch.animals" = "Animals";
-"switch.animals.tip" = "An animal comes out in some kinds of weather: a frog in the rain, a hedgehog among the leaves, butterflies in the blossom, and an owl on starry nights. While Weather Plays with the Pointer is on they notice it: the frog hops away, the hedgehog rolls up, the owl flies off, and a butterfly settles on the pointer when it has been still for a while.";
+"switch.animals.tip" = "An animal comes out in some kinds of weather: a frog in the rain, a hedgehog among the leaves, butterflies in the blossom, an owl on starry nights, and a fox in the snow, which dives into it where it is deep. By day small birds come down onto windows and the Dock, and in the rain a duck and her ducklings paddle on any puddle wide enough for them. While Weather Plays with the Pointer is on they notice it: the frog hops away, the hedgehog rolls up, the owl flies off, the birds go up, the fox moves off, and a butterfly settles on the pointer when it has been still for a while.";
 
 /* Version 3, round two: dressing the snowman */
 "snowman.dress" = "Dress Snowman";
@@ -283,3 +283,136 @@
 "real.lookNow" = "Ask Now";
 "real.credit" = "Weather data by Open-Meteo.com";
 "real.note" = "While this is chosen, Snowdrift asks Open-Meteo, a free public weather service, about every twenty minutes what the weather is at that town, and shows it: snow, rain, fog, wind and the rest, with day and night by the town's real sunrise and sunset. All that is sent is the town's position, rounded to about ten kilometres; the name you search for is sent once, to find it. No account, no name and nothing else from this Mac goes with it, though like any website the service sees the internet address the question comes from. Snowdrift never asks macOS where you are, so there is no permission to give. Weather you choose by hand stays for twenty minutes, then the real weather comes back.";
+
+/* Version 4, round one: clouds and sleet */
+"effect.sleet" = "Sleet";
+"effect.cloudy" = "Clouds";
+"status.sleet" = "Sleet falling";
+"status.sleet.light" = "A little sleet falling";
+"status.cloudy" = "Clouds drifting";
+"status.cloudy.light" = "A few clouds drifting";
+"scene.wintryShower" = "Wintry Shower";
+"scene.passingClouds" = "Passing Clouds";
+"switch.clouds" = "Clouds with the Weather";
+"switch.clouds.tip" = "Clouds drift across the top of the screen in the weather that has them: dark over rain and hail, pale over snow, a few over falling leaves. They gather when that weather comes on and break up, one at a time, after it has gone. The Wind setting carries them along, and lightning lights them. The kind of weather called Clouds has them whether this is on or not.";
+
+/* Version 4, round one: the kind of snow */
+"menu.snowKind" = "Kind of Snow";
+"menu.snowKind.tip" = "Powder is light: the wind blows it about and it packs badly. Wet snow is heavy: it sticks where it lands, stands up steeply, hangs over the edges of windows and packs into bigger snowballs. Sleet lays slush whichever is chosen, and with Match Real Weather the temperature decides.";
+"snow.powder" = "Powder";
+"snow.ordinary" = "Ordinary";
+"snow.wet" = "Wet";
+
+/* Version 4, round one: rain on the glass, and mist */
+"switch.rainOnGlass" = "Rain on the Glass";
+"switch.rainOnGlass.tip" = "In rain, sleet, hail and fog, drops land on the glass of the screen itself. They sit there until they dry, or grow heavy and run down in fits and starts, leaving a trail that dries behind them and taking the drops in their way with them.";
+"switch.mistedGlass" = "Misted Glass";
+"switch.mistedGlass.tip" = "Damp and cold mist the glass of the screen over: a little in snow, more in rain, sleet and hail, and most in fog. Move the pointer through the mist to wipe it clear or to write in it; it comes back in under a minute. It is never thick: what is behind it can always be read. Breathe on the Glass works whether this is on or not.";
+"sights.breathe" = "Breathe on the Glass";
+"sights.breathe.tip" = "Mists a patch of the glass over, as breathing on a window does, in any weather: round the pointer when the shortcut is pressed. Write in it with the pointer. It clears by itself in about half a minute.";
+
+/* Version 4, round two: birds */
+"sights.crumbs" = "Scatter Crumbs for the Birds";
+
+/* Version 4, round two: a garden after rain */
+"switch.garden" = "A Garden After Rain";
+"switch.garden.tip" = "Rain wets the tops of the windows and the Dock, and a garden comes up there over a few minutes: grass first, then small flowers, and mushrooms last. It goes on growing for a while after the rain has stopped, and stays through fine weather. Snow, sleet or hail kills it, a few plants at a time. Shake a window hard and some of what grows on it is knocked back to shoots; move it gently and nothing happens.";
+
+/* Version 4, round three: sandstorm */
+"effect.sandstorm" = "Sandstorm";
+"status.sandstorm" = "Sand blowing";
+"status.sandstorm.light" = "A little sand blowing";
+"scene.desertWind" = "Desert Wind";
+
+/* Version 4, round three: whirlwinds, toys, heat and building */
+"sights.whirlwind" = "Send a Whirlwind";
+"toys.paperPlane" = "Throw a Paper Plane";
+"toys.bubbles" = "Blow Soap Bubbles";
+"toys.dandelion" = "Blow a Dandelion Clock";
+"heat.campfire" = "Light or Put Out the Campfire";
+"heat.lamp" = "Warm Lamp On or Off";
+"winter.buildWithSnowballs" = "Build with Snowballs";
+"switch.whirlwinds" = "Whirlwinds";
+"switch.whirlwinds.tip" = "In snow, a sandstorm, autumn leaves and cherry blossom, a small whirlwind forms now and then. It runs along the top of a window, the Dock or the bottom of the screen, lifts what lies in its way, drops it further on, and dies away. One can be sent at any time, in any weather, with Send a Whirlwind, even with this switched off.";
+
+/* Version 4, round three: heat */
+"switch.campfire" = "Campfire on the Dock";
+"switch.campfire.tip" = "A campfire burns on the Dock, or at the bottom of the screen where no Dock is to be seen. Snow near it melts and drips away, so that it stands in a clear patch. A snowman nearby sags, and straightens again once the fire is out. The fox comes and curls up beside it, and penguins standing on the same edge gather round. It burns low in rain, sleet and hail.";
+"switch.warmLamp" = "Warm Lamp under the Pointer";
+"switch.warmLamp.tip" = "A pool of warm light goes about with the pointer. Hold it near settled snow and the snow melts into a hollow and drips. Hold it on a snowman and the snowman melts right down, and grows back when the lamp is taken away. A snowball lying under it melts, and the mist on the glass dries round it.";
+
+/* Version 4, round three: the sky's own calendar */
+"switch.skyCalendar" = "The Sky's Own Calendar";
+"switch.skyCalendar.tip" = "At night the sky keeps its own calendar. On the nights of the eight great yearly showers, the Perseids in August and the Geminids in December among them, shooting stars cross the screen, all of one shower flying the same way. On the longest night of the year the sky is full of stars. And on the two or three nights round every full moon the moon is up, and settled snow glitters in its light. All of it is worked out on this Mac from the date. It shows wherever the weather leaves some sky to be seen.";
+"sky.tonight" = "Tonight: %@";
+"sky.sight.shower" = "shooting stars of %@";
+"sky.sight.longestNight" = "the longest night of the year";
+"sky.sight.fullMoon" = "a full moon";
+"sky.shower.quadrantids" = "the Quadrantids";
+"sky.shower.lyrids" = "the Lyrids";
+"sky.shower.etaAquariids" = "the Eta Aquariids";
+"sky.shower.perseids" = "the Perseids";
+"sky.shower.orionids" = "the Orionids";
+"sky.shower.leonids" = "the Leonids";
+"sky.shower.geminids" = "the Geminids";
+"sky.shower.ursids" = "the Ursids";
+
+/* Version 4, round three: the snow remembers */
+"switch.remembersSnow" = "The Snow Remembers";
+"switch.remembersSnow.tip" = "Snow that is lying when Snowdrift is closed is still lying when it is opened again, on the same windows, if it is still snowing then and no more than three days have gone by. It goes on falling while nobody is looking: after the Mac has slept, or the app has been closed a while, everything is deeper. Sleet and sand are kept the same way. What is lying is written to a small file in the app's own folder on this Mac.";
+
+/* Version 4, round three: the almanac */
+"almanac.title" = "Snowdrift Almanac";
+"almanac.sky" = "The Sky";
+"almanac.sky.ordinary" = "Nothing out of the ordinary tonight.";
+"almanac.coming.shower" = "The best night of %@";
+"almanac.coming.fullMoon" = "The next full moon";
+"almanac.coming.longestNight" = "The longest night";
+"almanac.records" = "Records";
+"almanac.deepest" = "Deepest snow";
+"almanac.deepest.value" = "%@ points, on %@";
+"almanac.snowmen" = "Snowmen built";
+"almanac.snowmen.value" = "%@, the last on %@";
+"almanac.none" = "Not yet";
+"almanac.seen" = "Seen";
+"almanac.seen.once" = "Once, on %@";
+"almanac.seen.times" = "%@ times, the last on %@";
+"almanac.seen.foxDive" = "The fox dives into the snow";
+"almanac.seen.ducks" = "Ducks on a puddle";
+"almanac.seen.whirlwind" = "A whirlwind";
+"almanac.seen.shootingStars" = "Shooting stars of a yearly shower";
+"almanac.seen.longestNight" = "The stars of the longest night";
+"almanac.seen.moonlitSnow" = "Snow in the light of the full moon";
+"almanac.where" = "The almanac is kept in a small file on this Mac and goes nowhere else.";
+"almanac.since" = "Kept since %@.";
+"almanac.clear" = "Start Afresh";
+"almanac.clear.cancel" = "Cancel";
+"almanac.clear.question" = "Start the almanac afresh?";
+"almanac.clear.note" = "Every record and everything seen is forgotten. This cannot be undone.";
+
+/* Version 4, round three: the almanac */
+"menu.almanac" = "Almanac…";
+"menu.almanac.tip" = "What the sky has in it tonight and what is coming, the deepest the snow has lain, how many snowmen have been built, and the uncommon things that have been seen.";
+
+/* Version 4, round three: the almanac */
+"almanac.seen.paperPlaneLoop" = "A paper plane loops the loop";
+"almanac.seen.frozenBubble" = "A soap bubble freezes on the snow";
+
+/* Version 4, round three: building with snowballs */
+"play.buildWall" = "Build a Snow Wall";
+"play.buildWall.tip" = "A wall of snowballs goes up, three courses laid like bricks, on top of a window, on the Dock or at the bottom of the screen. The balls roll in gathering the snow that lies there. A snowball knocks out the ball it hits and whatever rested on it, and a hard shake of the window takes the top off. What falls breaks and is snow again.";
+"play.buildArch" = "Build a Snow Arch";
+"play.buildArch.tip" = "Two pillars of snowballs with a round span over them, wide enough for a penguin to walk under. Knock out the keystone, or anything the span stands on, and the whole span comes down.";
+"play.buildLantern" = "Build a Snow Lantern";
+"play.buildLantern.tip" = "A cone of snowballs with a doorway at the foot and a candle inside, which glows at night. With too little of it left standing the candle goes out. Like everything built of snow it thaws by the fire, under the warm lamp and when the snow stops.";
+"almanac.seen.snowLantern" = "A snow lantern alight in the dark";
+
+/* Version 4, round three: the menu and the settings window */
+"sights.crumbs.tip" = "Crumbs fall on whatever is under the pointer when the shortcut is pressed, and the birds fly down to peck at them, bringing a couple more with them. Birds are about in most kinds of weather, though not in hail, a sandstorm or the weather of the night.";
+"sights.whirlwind.tip" = "A small whirlwind runs along whatever is under the pointer when the shortcut is pressed, lifts what lies in its way and drops it further on.";
+"toys.paperPlane.tip" = "A paper plane is thrown from the pointer when the shortcut is pressed. It glides, stalls and swoops with the wind, turns at the sides of the screen, and thrown hard enough goes right over in a loop. It lands on a window, the Dock or the bottom of the screen and lies there a few minutes. Sweep the pointer quickly past one that is lying and it is flicked into the air again.";
+"toys.bubbles.tip" = "A breath of soap bubbles drifts off from the pointer on the wind. Each lasts a few seconds, sits a moment where it settles, and bursts at a touch of the pointer. One that settles on snow while it is freezing turns to ice.";
+"toys.dandelion.tip" = "The seeds of a dandelion clock float off from the pointer on the wind and settle on windows, the Dock and the bottom of the screen. Brush the pointer past seeds that are lying and they lift again. Neither they nor soap bubbles last long in the wet.";
+"winter.buildWithSnowballs.tip" = "Builds a wall, an arch and a lantern of snowballs in turn, on whatever is under the pointer when the shortcut is pressed. No more than four stand on a screen at once: a fifth brings the oldest down.";
+"settings.snowWorks.note" = "Each is built of snowballs that roll in gathering the snow that lies there. A snowball knocks out the ball it hits and whatever rested on it; take the top ball out of an arch and the whole span comes down. Moving the window gently leaves them standing, a hard shake takes the top off, and a harder one brings the lot down. What falls breaks and is snow again. They thaw by the fire, under the warm lamp and when the snow stops. A lantern's candle glows at night.";
+"settings.toys.note" = "A paper plane glides, stalls and swoops with the wind, and comes down on a window, the Dock or the bottom of the screen. Soap bubbles and dandelion seeds drift on the wind and settle. With the shortcuts they start from the pointer; from here, from the middle of the screen. Sweep the pointer quickly past a plane that is lying to flick it up again, touch a bubble to burst it, and brush past seeds to lift them.";

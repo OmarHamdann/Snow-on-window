@@ -77,6 +77,12 @@ public struct RestingLoad: Equatable, Sendable {
             self.sliding = sliding
             self.clinging = clinging
         }
+
+        /// The same grip, so many times as strong: wet snow clings where powder lets go.
+        public func scaled(by factor: CGFloat) -> Grip {
+            let factor = max(factor, 0)
+            return Grip(holding: holding * factor, sliding: sliding * factor, clinging: clinging * factor)
+        }
     }
 
     /// What the load did in one step.
@@ -90,6 +96,12 @@ public struct RestingLoad: Equatable, Sendable {
 
         /// Whether the load simply rode along.
         public var isQuiet: Bool { slide == 0 && slipSpeed == 0 && separation == 0 }
+
+        public init(slide: CGFloat = 0, slipSpeed: CGFloat = 0, separation: CGFloat = 0) {
+            self.slide = slide
+            self.slipSpeed = slipSpeed
+            self.separation = separation
+        }
     }
 
     public var grip: Grip

@@ -14,6 +14,8 @@ enum SoundCue {
     case clack
     /// Everything is down.
     case chime
+    /// A whirlwind spins up.
+    case whoosh
 }
 
 /// Plays the app's sounds: rain, hail, wind and crickets, and thunder after lightning.
@@ -28,7 +30,7 @@ enum SoundCue {
 @MainActor
 final class SoundPlayer {
     private enum Voice: String, CaseIterable {
-        case rain, hail, wind, crickets
+        case rain, hail, wind, crickets, fire
     }
 
     private var engine: AVAudioEngine?
@@ -44,6 +46,7 @@ final class SoundPlayer {
     private var clatters: [AVAudioPCMBuffer] = []
     private var clacks: [AVAudioPCMBuffer] = []
     private var chime: AVAudioPCMBuffer?
+    private var whoosh: AVAudioPCMBuffer?
     private var cuesHeard = 0
     private var isPreparing = false
     /// Whether the players have their loops and are going. They lose them when the engine is stopped.
@@ -111,6 +114,9 @@ final class SoundPlayer {
         case .chime:
             guard let chime else { return }
             play(chime, at: Float(volume * 0.4))
+        case .whoosh:
+            guard let whoosh else { return }
+            play(whoosh, at: Float(volume * 0.5))
         }
         cuesHeard += 1
     }
@@ -164,6 +170,7 @@ final class SoundPlayer {
             Self.save(sounds.hail, to: folder.appendingPathComponent("hail.wav"))
             Self.save(sounds.wind, to: folder.appendingPathComponent("wind.wav"))
             Self.save(sounds.crickets, to: folder.appendingPathComponent("crickets.wav"))
+            Self.save(sounds.fire, to: folder.appendingPathComponent("fire.wav"))
             for (index, clap) in sounds.thunder.enumerated() {
                 Self.save(clap, to: folder.appendingPathComponent("thunder-\(index + 1).wav"))
             }
@@ -176,10 +183,14 @@ final class SoundPlayer {
             }
             Self.save(sounds.clack[0], to: folder.appendingPathComponent("clack.wav"))
             Self.save(sounds.chime, to: folder.appendingPathComponent("chime.wav"))
+            Self.save(sounds.whoosh, to: folder.appendingPathComponent("whoosh.wav"))
         }
 
         let made = AVAudioEngine()
-        let all: [(Voice, [Float])] = [(.rain, sounds.rain), (.hail, sounds.hail), (.wind, sounds.wind), (.crickets, sounds.crickets)]
+        let all: [(Voice, [Float])] = [
+            (.rain, sounds.rain), (.hail, sounds.hail), (.wind, sounds.wind), (.crickets, sounds.crickets),
+            (.fire, sounds.fire),
+        ]
         for (voice, samples) in all {
             guard let loop = buffer(samples) else { continue }
             let player = AVAudioPlayerNode()
@@ -201,6 +212,7 @@ final class SoundPlayer {
         clatters = sounds.clatter.compactMap(buffer)
         clacks = sounds.clack.compactMap(buffer)
         chime = buffer(sounds.chime)
+        whoosh = buffer(sounds.whoosh)
         made.mainMixerNode.outputVolume = isMuted ? 0 : 1
         engine = made
 
@@ -249,6 +261,7 @@ final class SoundPlayer {
         case .hail: return mix.hail
         case .wind: return mix.wind
         case .crickets: return mix.crickets
+        case .fire: return mix.fire
         }
     }
 

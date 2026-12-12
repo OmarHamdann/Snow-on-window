@@ -159,6 +159,8 @@ final class PenguinStage {
         var perchedAt: CFTimeInterval = 0
         /// In the igloo, out of sight. Its spot is at the door.
         var isIndoors = false
+        /// Gliding across a rink on its feet. It is `sliding` while it does.
+        var isSkating = false
 
         /// How big it is next to a grown penguin.
         var size: CGFloat { isChick ? PenguinColony.chickScale : 1 }
@@ -218,6 +220,12 @@ final class PenguinStage {
     /// it, and how often it makes for the end of its edge to jump to the next.
     private static let slideChance = 0.045
     private static let hopChance = 0.06
+    /// How quickly a glide on ice slows, in points per second per second: hardly at all.
+    private static let iceFriction: CGFloat = 55
+    /// How often one that is standing on a rink with nothing else to do pushes off across it,
+    /// and how often one that could walk to a rink does.
+    private static let skateChance = 0.7
+    private static let rinkChance = 0.4
     private static let thinkingRate: TimeInterval = 10
 
     private let settings: Settings
@@ -254,6 +262,28 @@ final class PenguinStage {
     private var generator = SystemRandomNumberGenerator()
     /// Developer aid: until this time, act as though the pointer were beside every penguin.
     private var debugNearUntil: CFTimeInterval = 0
+
+    /// A frozen puddle that will carry a penguin: a stretch of the bottom of a screen, in
+    /// AppKit screen coordinates.
+    struct Rink: Equatable {
+        let stretch: ClosedRange<CGFloat>
+        let y: CGFloat
+    }
+
+    private var rinks: [Rink] = []
+
+    /// Where a campfire is burning: its edge, and where along the screen, in AppKit screen coordinates.
+    private var fire: (owner: Surface.Owner, x: CGFloat)?
+
+    /// Says where the campfire is burning, or that there is none. Penguins on its edge come and stand by it.
+    func setFire(_ new: (owner: Surface.Owner, x: CGFloat)?) {
+        fire = new
+    }
+
+    /// Says where the ice that will carry a penguin now is.
+    func setRinks(_ new: [Rink]) {
+        rinks = new
+    }
 
     /// Told that a penguin landed in, or ploughed through, the snow lying on an edge.
     var onKick: ((SnowmanStage.Kick) -> Void)?
@@ -981,6 +1011,10 @@ final class PenguinStage {
             bird.figure.stopTravel()
             bird.figure.stopWaddle()
             bird.spot.x += gone
+            if bird.isSkating {
+                bird.isSkating = false
+                bird.figure.stopSkating()
+            }
         default:
             break
         }
@@ -1108,6 +1142,7 @@ final class PenguinStage {
             fallAsleep(id, at: now)
             return
         }
+        if warmsItself(id, at: now) { return }
         if amuse(id, at: now) { return }
 
         guard var bird = birds[id] else { return }
@@ -1281,6 +1316,50 @@ final class PenguinStage {
         return true
     }
 
+    /// A penguin on the edge a fire is burning on goes and stands by it, on its own side of it,
+    /// clear of the others that are there already. Not every time it is asked: it still goes
+    /// off about its own business now and then.
+    /// - Returns: Whether that settled what it does next.
+    private func warmsItself(_ id: String, at now: CFTimeInterval) -> Bool {
+        guard let fire, var bird = birds[id], bird.perch == fire.owner, !bird.isFlat, !bird.isCovered, !bird.isChick,
+              let range = walkingRange(for: bird) else { return false }
+        guard Double.random(in: 0..<1, using: &generator) < 0.7 else { return false }
+        let side: CGFloat = bird.spot.x < fire.x ? -1 : 1
+        let others = birds.values.filter { $0.id != id && $0.perch == fire.owner && !$0.isIndoors }.map { other -> CGFloat in
+            if case .walking(let distance, _, _) = other.doing { return other.spot.x + distance }
+            return other.spot.x
+        }
+        for row in 0..<4 {
+            let seat = fire.x + side * abs(Heat.seat(row * 2))
+            // Somewhere it can walk to: not where the fox is lying, nor past the end of the edge.
+            guard range.contains(seat) else { continue }
+            if others.contains(where: { abs($0 - seat) < 24 }) { continue }
+            if abs(bird.spot.x - seat) > 5 {
+                narrate(id, "goes to the fire, to \(Int(seat))")
+                bird.last = .walk(to: seat, pace: 34)
+                startWalk(&bird, to: seat, pace: 34, at: now)
+            } else {
+                // There already: it faces the fire and warms itself, with a flap now and then.
+                let facing: CGFloat = -side
+                if bird.facing != facing {
+                    bird.facing = facing
+                    bird.figure.setFacing(facing, animated: true)
+                }
+                if Double.random(in: 0..<1, using: &generator) < 0.25 {
+                    bird.figure.flap(for: 1.2)
+                    bird.last = .flap(seconds: 1.2)
+                    bird.doing = .flapping(until: now + 1.4)
+                } else {
+                    bird.last = .stand(seconds: 6)
+                    bird.doing = .standing(until: now + .random(in: 5...11, using: &generator))
+                }
+            }
+            birds[id] = bird
+            return true
+        }
+        return false
+    }
+
     /// Now and then a penguin does something for the fun of it: a slide on its belly through
     /// the snow, or a jump across to the next window.
     /// - Returns: Whether it did.
@@ -1289,6 +1368,9 @@ final class PenguinStage {
               !PenguinColony.isBlizzard(snowfall: snowfall) else { return false }
         // Not straight after a walk or a slide: it gets its breath back first.
         if case .walk = bird.last { return false }
+        if owner == .ground, !rinks.isEmpty, let range = walkingRange(for: bird), skate(id, within: range, at: now) {
+            return true
+        }
         let roll = Double.random(in: 0..<1, using: &generator)
         guard roll < Self.slideChance + Self.hopChance, let range = walkingRange(for: bird),
               let surface = edge(of: owner, under: bird.spot) else { return false }
@@ -1319,6 +1401,76 @@ final class PenguinStage {
         }
         setOff(id, for: hop, at: now)
         return true
+    }
+
+    /// A penguin on the ground with a rink in reach makes for the ice, and once on it pushes
+    /// off and glides across on its feet, leaning into it, to turn about at the far side.
+    /// - Parameter certain: Developer aid: it does so now, whatever its mood.
+    /// - Returns: Whether it set off, for the ice or across it.
+    private func skate(_ id: String, within range: ClosedRange<CGFloat>, at now: CFTimeInterval, certain: Bool = false) -> Bool {
+        guard var bird = birds[id], bird.perch == .ground, !bird.isFlat else { return false }
+        let x = bird.spot.x
+        let inset = Self.halfWidth * 0.6
+        // The nearest ice it can get to and have room on.
+        let reachable = rinks.compactMap { rink -> ClosedRange<CGFloat>? in
+            guard abs(rink.y - bird.spot.y) < 3 else { return nil }
+            let lower = max(rink.stretch.lowerBound + inset, range.lowerBound)
+            let upper = min(rink.stretch.upperBound - inset, range.upperBound)
+            return upper - lower >= 24 ? lower...upper : nil
+        }
+        guard let ice = reachable.min(by: { distance(from: x, to: $0) < distance(from: x, to: $1) }) else { return false }
+
+        if x < ice.lowerBound - 2 || x > ice.upperBound + 2 {
+            // Not on it yet: it walks to the near side, and gets its breath before it pushes off.
+            guard certain || Double.random(in: 0..<1, using: &generator) < Self.rinkChance else { return false }
+            let goal = x < ice.lowerBound ? ice.lowerBound + 3 : ice.upperBound - 3
+            bird.last = .walk(to: goal, pace: 34)
+            startWalk(&bird, to: goal, pace: 34, at: now)
+            birds[id] = bird
+            narrate(id, "makes for the ice at \(Int(goal))")
+            return true
+        }
+        guard certain || Double.random(in: 0..<1, using: &generator) < Self.skateChance else { return false }
+        // Across to whichever side is further off.
+        let goal = x - ice.lowerBound > ice.upperBound - x ? ice.lowerBound : ice.upperBound
+        let run = goal - x
+        guard abs(run) >= 18 else { return false }
+        bird.facing = run < 0 ? -1 : 1
+        bird.figure.setFacing(bird.facing, animated: true)
+        // Pushed off just hard enough to come to a stop at the far side.
+        let speed = (2 * Self.iceFriction * abs(run)).squareRoot()
+        let slide = PenguinSlide(
+            from: 0, velocity: run < 0 ? -speed : speed, friction: Self.iceFriction,
+            within: min(run, 0)...max(run, 0)
+        )
+        bird.isSkating = true
+        bird.last = .stand(seconds: 0)
+        bird.doing = .sliding(slide, began: now)
+        bird.figure.startSkating()
+        if slide.duration > 0.02 {
+            bird.figure.travel(by: slide.to, over: CFTimeInterval(slide.duration), startSlope: slide.startRatio)
+        }
+        birds[id] = bird
+        setAlarm(id, after: CFTimeInterval(slide.duration)) { [weak self] in self?.slideEnded(id) }
+        narrate(id, "skates from \(Int(x)) to \(Int(goal)) at \(Int(speed))")
+        return true
+    }
+
+    private func distance(from x: CGFloat, to stretch: ClosedRange<CGFloat>) -> CGFloat {
+        x < stretch.lowerBound ? stretch.lowerBound - x : max(x - stretch.upperBound, 0)
+    }
+
+    /// Developer aid: the first grown penguin on the ground makes for the ice, or pushes off across it.
+    func debugSkateFirst() -> String {
+        let now = CACurrentMediaTime()
+        guard !rinks.isEmpty else { return "no ice that will carry a penguin" }
+        for id in order {
+            guard let bird = birds[id], !bird.isChick, bird.perch == .ground, let range = walkingRange(for: bird) else { continue }
+            if case .sliding = bird.doing { return "already on its way" }
+            return skate(id, within: range, at: now, certain: true)
+                ? "off it goes, from \(Int(bird.spot.x))" : "no ice it can get to from \(Int(bird.spot.x))"
+        }
+        return "no grown penguin standing on the ground"
     }
 
     /// The jumps a penguin could make from where it is to somewhere on the screen that nobody
@@ -1602,6 +1754,19 @@ final class PenguinStage {
         bird.figure.stopTravel()
         bird.spot.x += slide.to
         bird.alarm = nil
+        if bird.isSkating {
+            // The far side of the rink: it straightens up and turns about, ready to go back.
+            bird.isSkating = false
+            bird.figure.stopSkating()
+            bird.facing = -bird.facing
+            bird.figure.setFacing(bird.facing, animated: true)
+            bird.doing = .standing(until: now + .random(in: 0.5...1.6))
+            steady(&bird)
+            birds[id] = bird
+            place(id)
+            scheduleSave()
+            return
+        }
         if slide.goesOver, !isAtWall(bird.spot) {
             // Off the end, with the speed it still has and the speed of what it was on.
             let ledge = bird.perch.flatMap { ledges[$0]?.velocity } ?? .zero
@@ -2242,7 +2407,8 @@ final class PenguinStage {
             case .flapping: doing = "flapping"
             case .sleeping: doing = "asleep"
             case .sliding(let slide, _):
-                doing = "sliding \(Int(slide.to)) from \(Int(slide.velocity))" + (slide.goesOver ? " over the end" : "")
+                doing = (bird.isSkating ? "skating " : "sliding ") + "\(Int(slide.to)) from \(Int(slide.velocity))"
+                    + (slide.goesOver && !bird.isSkating ? " over the end" : "")
             case .lying: doing = "lying"
             case .gettingUp: doing = "getting up"
             case .falling(let flight, _): doing = "falling to \(Int(flight.landing.x)),\(Int(flight.landing.y))"
